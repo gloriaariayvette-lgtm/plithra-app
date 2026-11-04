@@ -47,3 +47,39 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     }
 
 }
+
+// UIKit creates the Capacitor bridge window from the Main storyboard for this scene.
+class SceneDelegate: UIResponder, UIWindowSceneDelegate {
+    var window: UIWindow?
+
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession,
+               options connectionOptions: UIScene.ConnectionOptions) {
+        guard scene is UIWindowScene else { return }
+        for context in connectionOptions.urlContexts { forward(context) }
+        for activity in connectionOptions.userActivities {
+            self.scene(scene, continue: activity)
+        }
+    }
+
+    private func forward(_ context: UIOpenURLContext) {
+        _ = ApplicationDelegateProxy.shared.application(
+            UIApplication.shared, open: context.url,
+            options: [
+                .sourceApplication: context.options.sourceApplication as Any,
+                .annotation: context.options.annotation as Any,
+                .openInPlace: context.options.openInPlace
+            ]
+        )
+    }
+
+    func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
+        for context in URLContexts { forward(context) }
+    }
+
+    func scene(_ scene: UIScene, continue userActivity: NSUserActivity) {
+        _ = ApplicationDelegateProxy.shared.application(
+            UIApplication.shared, continue: userActivity,
+            restorationHandler: { _ in }
+        )
+    }
+}
