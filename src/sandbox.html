@@ -2,16 +2,16 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 <title>The Box · Plithra</title>
 <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;0,400;1,300&family=Inconsolata:wght@300;400;500&display=swap" rel="stylesheet">
 <style>
 :root{--bg:#07070e;--surface:#11111c;--surface2:#171724;--border:#252535;--border2:#2e2e45;--coral:#c97b6e;--gold:#b8965a;--lavender:#8878b0;--teal:#5a9898;--text:#cec9c2;--text2:#9993a8;--muted:#5a566a;--ok:#5a9878;--warn:#b8965a;--err:#c97b6e}
 *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
 body{background:var(--bg);color:var(--text);font-family:'Inconsolata',monospace;min-height:100vh}
-.app{max-width:900px;margin:0 auto;padding:16px 16px 40px;min-height:100vh}
-.top{display:flex;align-items:center;gap:12px;margin-bottom:14px}
-.back{color:var(--muted);text-decoration:none;font-size:20px;padding:4px 8px}
+.app{max-width:900px;margin:0 auto;padding:calc(env(safe-area-inset-top, 0px) + 16px) 16px calc(env(safe-area-inset-bottom, 0px) + 40px);min-height:100vh}
+.top{display:flex;align-items:center;gap:12px;margin-bottom:14px;padding-right:56px}
+.back{position:fixed;top:calc(env(safe-area-inset-top, 0px) + 12px);right:calc(env(safe-area-inset-right, 0px) + 12px);z-index:1000;display:flex;align-items:center;justify-content:center;width:44px;height:44px;border:1px solid var(--border2);border-radius:50%;background:var(--surface);color:var(--text);text-decoration:none;font-size:28px;line-height:1}
 .title{font-family:'Cormorant Garamond',serif;font-size:26px;font-weight:300;letter-spacing:0.14em;flex:1}
 .dot{width:9px;height:9px;border-radius:50%;background:var(--muted);transition:background .3s}
 .dot.live{background:var(--ok);box-shadow:0 0 8px var(--ok)}
@@ -112,7 +112,7 @@ body{background:var(--bg);color:var(--text);font-family:'Inconsolata',monospace;
 <body>
 <div class="app">
   <div class="top">
-    <a class="back" href="index.html">←</a>
+    <a class="back" href="index.html" aria-label="Exit The Box" title="Exit The Box">&times;</a>
     <div class="title">The Box</div>
     <div class="dot" id="dot"></div>
   </div>
