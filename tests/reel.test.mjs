@@ -1238,3 +1238,15 @@ test('DB review: mistaken forward seek does not consume unfired action',async()=
  env.ctx.applyFilmClock({night:true,state:'playing',position_s:2400});await env.ctx.checkPlannedActions();assert.equal(env.ctx.S.plannedActions[0].fired,false);assert.equal(env.ctx.S.plannedActions[0].expired,true);
  env.ctx.applyFilmClock({night:true,state:'playing',position_s:600});await env.ctx.checkPlannedActions();assert.equal(env.ctx.S.plannedActions[0].fired,true);
 });
+
+
+test('DB review: repeated planner IDs retain all acts', async()=>{
+  const env=createReelEnv({fetchHandler:async(q)=>{ if(q.url.includes('/observe'))return makeJsonResponse({ok:true,replan:true}); if(q.url.includes('/plan'))return makeJsonResponse({status:'planned',actions:[{id:'1',minute:50,action_type:'flicker_lights',emoji:'x'},{id:'2',minute:70,action_type:'speak_phone',emoji:'x'}]}); }});
+  await flushMicrotasks(); env.ctx.S.film={title:'Alien'}; env.ctx.S.planStatus='planned';
+  env.ctx.S.plannedActions=[{id:'1',minute:5,action_type:'flicker_lights',fired:true,emoji:'x'},{id:'2',minute:40,action_type:'speak_phone',fired:false,emoji:'x'}];
+  await env.ctx.observeFilm({seen:'ship',position_s:600,source:'tv',scene_change:true});
+  const a=env.ctx.S.plannedActions;
+  assert.equal(a.length,3);
+  assert.equal(new Set(a.map(x=>x.id)).size,3);
+  assert.equal(JSON.stringify(a.map(x=>[x.minute,!!x.fired])),JSON.stringify([[5,true],[50,false],[70,false]]));
+});

@@ -513,7 +513,8 @@ async function generatePlannedActions(){
       const d=await jsonOrError(r);
       if(!Array.isArray(d.actions))throw new Error('his server returned no action list');
       const completed=S.plannedActions.filter(a=>a.fired||a.firing);
-      S.plannedActions=[...completed,...d.actions.filter(a=>!completed.some(old=>old.id===a.id)).map(a=>({...a,fired:false}))];
+      const tag=Date.now().toString(36);
+      S.plannedActions=[...completed,...d.actions.map((a,i)=>({...a,id:completed.some(old=>old.id===a.id)?`${a.id}-${tag}-${i}`:a.id,fired:false}))];
       S.planStatus=d.status||'planned';
     }else{
       const raw=await velarisChat(
@@ -1469,7 +1470,7 @@ async function velarisChat(message,context,history,image,mode,counterpartText,op
       if(isValidClientTurnId(m.client_turn_id))row.client_turn_id=m.client_turn_id;
       return row;
     }),
-    elapsed_min:S.sessionStart?filmMinutes():null
+    elapsed_min:S.sessionStart?Math.floor((Date.now()-S.sessionStart)/60000):null
   };
   if(image)body.image=image;
   if(counterpartText!==undefined)body.counterpart_text=counterpartText;
