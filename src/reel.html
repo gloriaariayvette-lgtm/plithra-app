@@ -166,7 +166,7 @@ body{background:var(--bg);color:var(--text);font-family:'Inconsolata',monospace;
     <div class="reel-title">ReelRoom</div>
     <div class="reel-sub" id="reelSub">velaris & gloria — in the dark together</div>
   </div>
-  <button class="resume-banner" id="resumeBanner" onclick="resumeSession()" style="display:none"></button>
+  <button class="resume-banner" id="resumeBanner" onclick="resumeSession()">⟳ resume where you left off</button>
   <div>
     <div class="f-label">who is beside you</div>
     <div class="who-toggle">
@@ -184,7 +184,7 @@ body{background:var(--bg);color:var(--text);font-family:'Inconsolata',monospace;
   </div>
   <div id="vintosSecretRow" style="display:none">
     <div class="f-label">his key (kept on this phone only)</div>
-    <input class="s-input" id="vintosSecret" type="password" placeholder="X-Vintos-Secret" oninput="localStorage.setItem('reel.vintosSecret',this.value)" onchange="refreshBrain()"/>
+    <input class="s-input" id="vintosSecret" type="password" placeholder="X-Vintos-Secret" oninput="localStorage.setItem('reel.vintosSecret',this.value)" onchange="refreshBrain();checkResume()"/>
   </div>
   <button class="find-btn" onclick="loadFilm()">find it →</button>
   <div class="film-preview" id="filmPreview">
@@ -245,7 +245,7 @@ body{background:var(--bg);color:var(--text);font-family:'Inconsolata',monospace;
 </div>
 <div class="input-bar">
   <textarea class="chat-input" id="chatInput" placeholder="say something…" rows="1"
-    onkeydown="handleKey(event)" oninput="autoResize(this)"></textarea>
+    oninput="autoResize(this)"></textarea>
   <button class="cast-btn" id="castBtn" onclick="toggleCast()" aria-label="Cast my phone or computer screen into the room">📡</button>
   <button class="capture-btn" id="captureBtn" onclick="captureNow()" aria-label="Capture TV frame">📷</button>
   <button class="mic-btn" id="micBtn" onclick="toggleMic()">🎙</button>
@@ -295,7 +295,8 @@ setWho(who.name);
 // ── RESUME: the server keeps the live night until it has been idle an hour; offer it back ──
 async function checkResume(){
   const banner=document.getElementById('resumeBanner');
-  banner.style.display='none';
+  banner.style.display='block';
+  banner.textContent='⟳ resume where you left off';
   try{
     const r=await fetch(`${base()}/api/game/reelroom/resume`,{headers:auth()});
     const d=await r.json().catch(()=>({}));
@@ -304,15 +305,15 @@ async function checkResume(){
     const idleM=Math.floor((d.idle_seconds||0)/60);
     banner.innerHTML=`⟳ resume where you left off<br><b>${d.film_title||'your film'}</b> — ${d.chat_history.length} turns, ${mins}m in${idleM>0?` · paused ${idleM}m ago`:''}`;
     banner.style.display='block';
-  }catch(e){/* no server / not signed in yet — just don't offer */}
+  }catch(e){banner.textContent='⟳ resume where you left off — tap to retry';}
 }
 async function resumeSession(){
   let d;
   try{
     const r=await fetch(`${base()}/api/game/reelroom/resume`,{headers:auth()});
     d=await jsonOrError(r);
-  }catch(e){appendSticker?.('⚠','could not reach the night — '+e.message);return}
-  if(!d||!d.resumable){document.getElementById('resumeBanner').style.display='none';return}
+  }catch(e){document.getElementById('resumeBanner').textContent='⟳ could not reach the night — tap to retry';return}
+  if(!d||!d.resumable){document.getElementById('resumeBanner').textContent='⟳ no resumable night found — tap to check again';return}
   unlockPhoneAudio();
   // Rehydrate the room from the live journal. Elapsed keeps counting from where it stopped.
   S.film={title:d.film_title||'',year:d.film_year||''};
@@ -871,7 +872,6 @@ async function sendMessage(){
   }catch(e){appendSticker('⚠','his reply failed — '+e.message)}
 }
 
-function handleKey(e){if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();sendMessage()}}
 function autoResize(el){el.style.height='auto';el.style.height=Math.min(el.scrollHeight,80)+'px'}
 
 // ── VELARIS CHAT via /api/game/chat ──
