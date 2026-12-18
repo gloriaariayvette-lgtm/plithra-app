@@ -554,12 +554,13 @@ function startPanePoll(){
   S.panePoll=setInterval(async()=>{
     if(S.paused)return;
     try{
-      const r=await fetch(`${base()}/api/game/reelroom/cast/frame`,{headers:auth()});
+      const r=await fetch(`${base()}/api/game/reelroom/cast/frame`,{headers:auth(),cache:'no-store'});
       if(!r.ok)return;
       const blob=await r.blob();const url=URL.createObjectURL(blob);
       if(S.screenshotUrl)URL.revokeObjectURL(S.screenshotUrl);
       S.screenshotUrl=url;document.getElementById('ssImg').src=url;
       document.getElementById('ssStamp').textContent=fmtTime(Date.now()-(S.sessionStart||Date.now()));
+      document.getElementById('screenshotPanel').classList.remove('protected');
       document.getElementById('screenshotPanel').classList.add('on');
     }catch(e){}
   },1400);
@@ -628,9 +629,17 @@ async function checkPlannedActions(){
   }
 }
 
+async function fetchRoomFrame(){
+  try{
+    const cast=await fetch(`${base()}/api/game/reelroom/cast/frame`,{headers:auth(),cache:'no-store'});
+    if(cast.ok)return cast;
+  }catch(e){}
+  return fetch(`${base()}/api/game/screenshot`,{method:'POST',headers:auth()});
+}
+
 async function takeScreenshot(){
   try{
-    const resp=await fetch(`${base()}/api/game/screenshot`,{method:'POST',headers:auth()});
+    const resp=await fetchRoomFrame();
     if(resp.ok){
       const blob=await resp.blob();
       const url=URL.createObjectURL(blob);
@@ -812,7 +821,7 @@ async function fireAction(action){
 // screen right now (Gloria, 2026-09-10).
 async function grabFrame(){
   try{
-    const r=await fetch(`${base()}/api/game/screenshot`,{method:'POST',headers:auth()});
+    const r=await fetchRoomFrame();
     if(!r.ok)return null;
     const blob=await r.blob();
     return await new Promise(res=>{const fr=new FileReader();fr.onload=()=>res(String(fr.result).split(',')[1]);fr.onerror=()=>res(null);fr.readAsDataURL(blob)});
@@ -833,6 +842,7 @@ async function sendMessage(){
   let frame;
   if(S.pendingFrame && (Date.now()-S.pendingFrame.at)<180000) frame=S.pendingFrame.b64;
   S.pendingFrame=null;
+  if(!S.paused) frame=(await grabFrame()) || frame;
   try{
     const reply=await velarisChat(text,'',S.chatHistory.slice(0,-1),frame,frame?'speak':undefined,text);
     appendMsg(who.name,reply);
