@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 <title>ReelRoom</title>
 <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;0,400;1,300;1,400&family=Inconsolata:wght@300;400;500&display=swap" rel="stylesheet">
 <style>
@@ -27,7 +27,7 @@ body{background:var(--bg);color:var(--text);font-family:'Inconsolata',monospace;
 .screen.active{display:flex}
 
 /* SETUP */
-.setup-wrap{padding:60px 22px 40px;gap:20px;display:flex;flex-direction:column}
+.setup-wrap{padding:calc(env(safe-area-inset-top, 0px) + 60px) 22px 40px;gap:20px;display:flex;flex-direction:column}
 .reel-logo{text-align:center;margin-bottom:8px}
 .reel-icon{font-size:40px;display:block;margin-bottom:10px;filter:drop-shadow(0 0 16px rgba(184,150,90,0.3))}
 .reel-title{font-family:'Cormorant Garamond',serif;font-size:30px;font-weight:300;letter-spacing:0.2em}
@@ -76,7 +76,7 @@ body{background:var(--bg);color:var(--text);font-family:'Inconsolata',monospace;
 
 /* ROOM */
 .room-wrap{padding-bottom:120px}
-.room-header{padding:48px 18px 10px;display:flex;align-items:flex-start;justify-content:space-between}
+.room-header{padding:calc(env(safe-area-inset-top, 0px) + 52px) 18px 10px;display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
 .film-now{font-family:'Cormorant Garamond',serif;font-size:16px;font-style:italic}
 .film-now-sub{font-size:9px;letter-spacing:0.2em;color:var(--muted);text-transform:uppercase;margin-top:2px}
 .tone-badge{font-size:9px;letter-spacing:0.15em;text-transform:uppercase;padding:3px 10px;border-radius:10px;border:1px solid var(--border2);color:var(--text2);transition:all 0.5s}
@@ -115,7 +115,7 @@ body{background:var(--bg);color:var(--text);font-family:'Inconsolata',monospace;
 .send-btn:hover{background:rgba(120,104,160,0.35)}
 @keyframes fadeUp{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:translateY(0)}}
 
-.back-btn{position:fixed;top:52px;left:16px;z-index:100;padding:6px 12px;background:transparent;border:1px solid rgba(36,36,53,0.8);border-radius:20px;color:#3d3a4a;font-family:'Inconsolata',monospace;font-size:10px;letter-spacing:0.15em;cursor:pointer;transition:all 0.2s;text-decoration:none}
+.back-btn{position:fixed;top:calc(env(safe-area-inset-top, 0px) + 8px);left:16px;z-index:100;padding:6px 12px;background:transparent;border:1px solid rgba(36,36,53,0.8);border-radius:20px;color:#3d3a4a;font-family:'Inconsolata',monospace;font-size:10px;letter-spacing:0.15em;cursor:pointer;transition:all 0.2s;text-decoration:none}
 .back-btn:hover{border-color:var(--gold);color:var(--gold)}
 
 .mic-btn{width:38px;height:38px;border-radius:50%;background:rgba(120,104,160,0.2);border:1px solid rgba(120,104,160,0.4);color:var(--lavender);font-size:16px;cursor:pointer;display:flex;align-items:center;justify-content:center;transition:all 0.2s;flex-shrink:0}
@@ -124,11 +124,11 @@ body{background:var(--bg);color:var(--text);font-family:'Inconsolata',monospace;
 .capture-btn:disabled{opacity:.38;cursor:wait}
 .cast-btn{width:38px;height:38px;border-radius:50%;background:rgba(74,136,136,.14);border:1px solid rgba(74,136,136,.4);color:var(--teal);font-size:15px;cursor:pointer;display:flex;align-items:center;justify-content:center;transition:all .2s;flex-shrink:0}
 .cast-btn.on{background:rgba(74,136,136,.32);border-color:var(--teal);animation:micPulse 1.4s ease-in-out infinite}
-.room-controls{display:flex;align-items:center;gap:8px}
+.room-controls{display:flex;align-items:center;gap:8px;flex-shrink:0;flex-wrap:wrap;justify-content:flex-end;max-width:55%}
 .pause-btn{width:32px;height:32px;border-radius:50%;background:transparent;border:1px solid var(--border2);color:var(--text2);font-size:13px;cursor:pointer;display:flex;align-items:center;justify-content:center;transition:all .2s;flex-shrink:0}
 .pause-btn.on{background:rgba(201,123,110,.2);border-color:var(--coral);color:var(--coral)}
 @keyframes micPulse{0%,100%{transform:scale(1)}50%{transform:scale(1.1)}}
-.end-btn{position:fixed;top:52px;right:16px;z-index:100;padding:6px 12px;background:transparent;border:1px solid var(--border2);border-radius:20px;color:var(--muted);font-family:'Inconsolata',monospace;font-size:10px;letter-spacing:0.15em;cursor:pointer;transition:all 0.2s}
+.end-btn{flex-shrink:0;padding:6px 12px;background:transparent;border:1px solid var(--border2);border-radius:20px;color:var(--muted);font-family:'Inconsolata',monospace;font-size:10px;letter-spacing:0.15em;cursor:pointer;transition:all 0.2s}
 .end-btn:hover{border-color:var(--coral);color:var(--coral)}
 .summary-screen{flex:1;display:flex;flex-direction:column;justify-content:flex-start;padding:80px 22px 40px;gap:16px}
 .summary-title{font-family:'Cormorant Garamond',serif;font-size:28px;font-weight:300;font-style:italic;text-align:center}
@@ -137,7 +137,7 @@ body{background:var(--bg);color:var(--text);font-family:'Inconsolata',monospace;
 .summary-memory-label{font-size:9px;letter-spacing:0.2em;color:var(--coral);text-transform:uppercase;margin-bottom:10px}
 .summary-memory-text{font-family:'Cormorant Garamond',serif;font-size:16px;font-style:italic;line-height:1.7;color:var(--text)}
 
-.lm-status{position:fixed;top:56px;right:52px;z-index:100;width:7px;height:7px;border-radius:50%;background:#5a566a;transition:all 0.5s}
+.lm-status{position:fixed;top:calc(env(safe-area-inset-top, 0px) + 18px);right:20px;z-index:100;width:7px;height:7px;border-radius:50%;background:#5a566a;transition:all 0.5s}
 .lm-status.idle{background:#7ab07a;box-shadow:0 0 6px rgba(122,176,122,0.5)}
 .lm-status.busy{background:#b0946a;box-shadow:0 0 6px rgba(176,148,106,0.5)}
 .lm-status.error{background:#c97b6e;box-shadow:0 0 6px rgba(201,123,110,0.4)}
@@ -207,7 +207,7 @@ body{background:var(--bg);color:var(--text);font-family:'Inconsolata',monospace;
 
 <!-- ROOM -->
 <div class="screen" id="roomScreen">
-<button class="end-btn" id="endBtn" onclick="endSession()" style="display:none">end film</button>
+
 <!-- his speaking model, in the dark — slide-out bar, mirrors avatar chat -->
 <div class="model-drawer hidden" id="modelDrawer" data-open="0">
   <button class="model-handle" id="modelHandle" onclick="toggleModelDrawer()"><span id="modelHandleLabel">opus</span> ‹</button>
@@ -229,6 +229,7 @@ body{background:var(--bg);color:var(--text);font-family:'Inconsolata',monospace;
     </div>
     <div class="room-controls">
       <button class="pause-btn" id="pauseBtn" onclick="togglePause()" title="Pause the night — freeze his eyes and hold his reactions">⏸</button>
+      <button class="end-btn" id="endBtn" onclick="endSession()" style="display:none">end film</button>
       <div class="tone-badge" id="toneBadge">—</div>
     </div>
   </div>
