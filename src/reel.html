@@ -76,7 +76,23 @@ body{background:var(--bg);color:var(--text);font-family:'Inconsolata',monospace;
 
 /* ROOM */
 .room-wrap{padding-bottom:120px}
-.room-header{padding:calc(env(safe-area-inset-top, 0px) + 52px) 18px 10px;display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+.room-header{padding:calc(env(safe-area-inset-top, 0px) + 52px) 18px 10px;display:flex;flex-direction:column;gap:8px}
+.room-header-top{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;width:100%}
+.film-transport{display:flex;align-items:center;gap:6px;padding:6px 10px;background:var(--surface);border:1px solid var(--border);border-radius:10px;flex-wrap:nowrap}
+.film-transport.hidden{display:none}
+.ft-label{font-size:9px;letter-spacing:0.16em;text-transform:uppercase;color:var(--muted);white-space:nowrap}
+.ft-state{font-size:9px;letter-spacing:0.12em;text-transform:uppercase;padding:2px 7px;border-radius:10px;border:1px solid var(--border2);color:var(--text2);white-space:nowrap}
+.ft-state.playing{border-color:rgba(122,176,122,.45);color:#8fc28f}
+.ft-state.paused{border-color:rgba(184,150,90,.45);color:var(--gold)}
+.ft-pos{width:66px;background:var(--surface2);border:1px solid var(--border2);border-radius:6px;padding:4px 6px;color:var(--text);font-family:'Inconsolata',monospace;font-size:11px;text-align:center;outline:none}
+.ft-pos:focus{border-color:var(--gold)}
+.ft-pos::placeholder{color:var(--muted)}
+.ft-btn{padding:4px 8px;background:transparent;border:1px solid var(--border2);border-radius:6px;color:var(--text2);font-family:'Inconsolata',monospace;font-size:10px;letter-spacing:0.08em;cursor:pointer;transition:all .2s;white-space:nowrap}
+.ft-btn:hover{border-color:var(--gold);color:var(--gold)}
+.ft-btn.active{background:rgba(184,150,90,.14);border-color:var(--gold);color:var(--gold)}
+.retry-btn{margin-left:4px;padding:2px 8px;background:rgba(201,123,110,.16);border:1px solid rgba(201,123,110,.5);border-radius:12px;color:var(--coral);font-family:'Inconsolata',monospace;font-size:9px;letter-spacing:0.12em;text-transform:uppercase;cursor:pointer}
+.retry-btn:hover{background:rgba(201,123,110,.28)}
+.retry-btn:disabled{opacity:.45;cursor:wait}
 .film-now{font-family:'Cormorant Garamond',serif;font-size:16px;font-style:italic}
 .film-now-sub{font-size:9px;letter-spacing:0.2em;color:var(--muted);text-transform:uppercase;margin-top:2px}
 .tone-badge{font-size:9px;letter-spacing:0.15em;text-transform:uppercase;padding:3px 10px;border-radius:10px;border:1px solid var(--border2);color:var(--text2);transition:all 0.5s}
@@ -223,14 +239,24 @@ body{background:var(--bg);color:var(--text);font-family:'Inconsolata',monospace;
 </div>
 <div class="room-wrap">
   <div class="room-header">
-    <div>
-      <div class="film-now" id="nowPlaying">—</div>
-      <div class="film-now-sub">now playing</div>
+    <div class="room-header-top">
+      <div>
+        <div class="film-now" id="nowPlaying">—</div>
+        <div class="film-now-sub">now playing</div>
+      </div>
+      <div class="room-controls">
+        <button class="pause-btn" id="pauseBtn" onclick="togglePause()" title="Pause the night — freeze his eyes and hold his reactions">⏸</button>
+        <button class="end-btn" id="endBtn" onclick="endSession()" style="display:none">end film</button>
+        <div class="tone-badge" id="toneBadge">—</div>
+      </div>
     </div>
-    <div class="room-controls">
-      <button class="pause-btn" id="pauseBtn" onclick="togglePause()" title="Pause the night — freeze his eyes and hold his reactions">⏸</button>
-      <button class="end-btn" id="endBtn" onclick="endSession()" style="display:none">end film</button>
-      <div class="tone-badge" id="toneBadge">—</div>
+    <div class="film-transport hidden" id="filmTransport" aria-label="Movie transport">
+      <span class="ft-label">film</span>
+      <span class="ft-state" id="filmClockState">unknown</span>
+      <input class="ft-pos" id="filmPosInput" type="text" inputmode="text" placeholder="mm:ss" aria-label="Movie position (mm:ss)" autocomplete="off"/>
+      <button class="ft-btn" id="filmPlayBtn" onclick="filmPlay()" title="Report movie playing" aria-label="Report movie playing">▶</button>
+      <button class="ft-btn" id="filmPauseBtn" onclick="filmPause()" title="Report movie paused" aria-label="Report movie paused">⏸</button>
+      <button class="ft-btn" id="filmSeekBtn" onclick="filmSeek()" title="Report movie seek" aria-label="Report movie seek">seek</button>
     </div>
   </div>
   <div class="planned-strip" id="plannedStrip">
@@ -281,8 +307,9 @@ function setWho(name){
   document.getElementById('whoVelaris').className='who-btn'+(who.name==='velaris'?' active':'');
   document.getElementById('whoVintos').className='who-btn'+(who.name==='vintos'?' active vintos':'');
   document.getElementById('vintosSecretRow').style.display=who.name==='vintos'?'block':'none';
-  // The speaking-model bar lives inside the room now; only vintos has a selectable voice.
+  // The speaking-model bar and movie transport live inside the room; only vintos has them.
   document.getElementById('modelDrawer').classList.toggle('hidden',who.name!=='vintos');
+  const ft=document.getElementById('filmTransport'); if(ft)ft.classList.toggle('hidden',who.name!=='vintos');
   const u=document.getElementById('aegisUrl'); u.value=u.value.replace(/:\d+\s*$/,':'+who.port);
   document.getElementById('reelSub').textContent=who.sub;
   document.querySelector('.summary-memory-label').textContent=who.memLabel;
@@ -318,20 +345,32 @@ async function resumeSession(){
   // Rehydrate the room from the live journal. Elapsed keeps counting from where it stopped.
   S.film={title:d.film_title||'',year:d.film_year||''};
   S.filmContext=`You are watching "${S.film.title}" with Gloria. You are picking this back up mid-film — the two of you were already in it.`;
-  S.chatHistory=(d.chat_history||[]).map(m=>({role:m.role,content:String(m.content||'')}));
+  S.chatHistory=(d.chat_history||[]).map(m=>{
+    const row={role:m.role,content:String(m.content||'')};
+    if(isValidClientTurnId(m.client_turn_id))row.client_turn_id=m.client_turn_id;
+    return row;
+  });
   S.sessionMap=(d.session_map||[]);
   S.plannedActions=(d.planned_actions||[]).map(a=>({...a,firing:false}));
   S.sessionStart=Date.now()-(d.elapsed_seconds||0)*1000;
   S.lastInterruption=Date.now();
+  resetFilmClock();
   showScreen('roomScreen');
   document.getElementById('nowPlaying').textContent=S.film.title||'—';
   if(who.name==='vintos')refreshBrain();
   renderPlannedStrip();
   const log=document.getElementById('chatLog');log.innerHTML='';
-  S.chatHistory.forEach(m=>appendMsg(m.role==='user'?'gloria':who.name,m.content));
+  S.chatHistory.forEach(m=>{
+    if(m.role==='assistant'&&isValidClientTurnId(m.client_turn_id))markTurnSpoken(m.client_turn_id,m.content);
+    appendMsg(m.role==='user'?'gloria':who.name,m.content,{turnId:m.client_turn_id,msgRole:m.role});
+  });
   restoreUnsent();
   document.getElementById('endBtn').style.display='block';
   updateToneSignal(0.5,0.7,0.8);
+  if(who.name==='vintos'){
+    await syncFilmClock();
+    startFilmClockSync();
+  }
   takeScreenshot();
   S.interruptInterval=setInterval(considerInterruption,45000);
   S.actionInterval=setInterval(checkPlannedActions,15000);
@@ -370,7 +409,10 @@ const S={
   toneHistory:[], // [{intensity,clarity,stability,t}]
   currentEdge:null, screenshotUrl:null,
   pendingFrame:null, // {b64, at} — a frame she just grabbed, waiting to ride her next turn to the frontier model
-  castStream:null, castTimer:null, casting:false, panePoll:null, castWatch:null, paused:false
+  castStream:null, castTimer:null, casting:false, panePoll:null, castWatch:null, paused:false,
+  filmClock:{night:false,state:'unknown',position_s:null,anchor_at:null,anchor_position_s:null,speed:1,source:null,offset_s:0},
+  clockPollInterval:null, clockUiInterval:null, filmPosDirty:false, filmPosAutoValue:'',
+  inflightTurns:new Set()
 };
 
 // ── FILM LOAD (LM Studio direct — no Velaris context needed) ──
@@ -413,6 +455,10 @@ async function startRoom(){
   setLoading(who.She+' is reading the film…','building '+who.her+' understanding');
   S.sessionStart=Date.now();S.lastInterruption=Date.now();S.chatHistory=[];
   S.filmContext=buildFilmContext();
+  resetFilmClock();
+  if(who.name==='vintos'&&S.film?.title){
+    await sendFilmClockEvent({kind:'position'},{silent:true});
+  }
   setLoading(who.She+' is planning…','what '+who.she+' might do');
   await generatePlannedActions();
   setLoading(who.She+' settles into '+who.her+' seat…','');
@@ -425,7 +471,7 @@ async function startRoom(){
   }catch(e){ opening='[I could not reach his side of the room: '+e.message+']'; }
   showScreen('roomScreen');
   document.getElementById('nowPlaying').textContent=S.film.title;
-  if(who.name==='vintos')refreshBrain();  // reflect his live speaking model in the in-room bar
+  if(who.name==='vintos'){refreshBrain();startFilmClockSync();}  // reflect his live speaking model in the in-room bar
   renderPlannedStrip();
   appendMsg(who.name,opening);
   if(opening&&opening[0]!=='[')S.chatHistory.push({role:'assistant',content:opening});
@@ -599,9 +645,272 @@ function togglePause(){
   }
 }
 
+// ── FILM MAP CLOCK & OBSERVE (manual movie transport, separate from companion pause) ──
+function toEpochSec(v){
+  if(typeof v!=='number'||!Number.isFinite(v))return null;
+  return v>1e11?v/1000:v;
+}
+function parseFilmPosition(raw){
+  const s=String(raw||'').trim();
+  if(!s)return null;
+  let m=s.match(/^(\d+):([0-5]\d(?:\.\d+)?)$/);
+  if(m){
+    const mins=Number(m[1]),secs=Number(m[2]);
+    if(!Number.isFinite(mins)||!Number.isFinite(secs)||secs>=60)return null;
+    return mins*60+secs;
+  }
+  m=s.match(/^(\d+):([0-5]\d):([0-5]\d(?:\.\d+)?)$/);
+  if(m){
+    const hrs=Number(m[1]),mins=Number(m[2]),secs=Number(m[3]);
+    if(!Number.isFinite(hrs)||!Number.isFinite(mins)||!Number.isFinite(secs)||mins>=60||secs>=60)return null;
+    return hrs*3600+mins*60+secs;
+  }
+  return null;
+}
+function formatFilmPosition(sec){
+  if(typeof sec!=='number'||!Number.isFinite(sec)||sec<0)return '';
+  const total=Math.floor(sec);
+  const mins=Math.floor(total/60),secs=total%60;
+  return `${String(mins).padStart(2,'0')}:${String(secs).padStart(2,'0')}`;
+}
+function resetFilmClock(){
+  S.ending=false;
+  S.filmClock={night:false,state:'unknown',position_s:null,anchor_at:null,anchor_position_s:null,speed:1,source:null,offset_s:0};
+  S.filmPosDirty=false;
+  S.filmPosAutoValue='';
+  const inp=document.getElementById('filmPosInput');
+  if(inp)inp.value='';
+  renderFilmClock();
+}
+function getFilmPositionSeconds(nowMs){
+  if(who.name!=='vintos')return null;
+  const c=S.filmClock;
+  if(!c||c.state==='unknown')return null;
+  if(c.state==='paused'){
+    const p=typeof c.position_s==='number'&&Number.isFinite(c.position_s)?c.position_s:c.anchor_position_s;
+    return typeof p==='number'&&Number.isFinite(p)?Math.max(0,p):null;
+  }
+  if(c.state==='playing'){
+    if(typeof c.anchor_position_s==='number'&&Number.isFinite(c.anchor_position_s)&&typeof c.anchor_at==='number'&&Number.isFinite(c.anchor_at)){
+      const tMs=typeof nowMs==='number'?nowMs:Date.now();
+      const nowSec=tMs/1000+(c.offset_s||0);
+      const speed=typeof c.speed==='number'&&Number.isFinite(c.speed)?c.speed:1;
+      return Math.max(0,c.anchor_position_s+(nowSec-c.anchor_at)*speed);
+    }
+    return typeof c.position_s==='number'&&Number.isFinite(c.position_s)?Math.max(0,c.position_s):null;
+  }
+  return null;
+}
+function applyFilmClock(data,fallbackEvent){
+  const src=(data&&typeof data.clock==='object'&&data.clock)?data.clock:data;
+  const hasClockFields=Boolean(src&&typeof src==='object'&&('state' in src||'position_s' in src||'anchor_position_s' in src||'night' in src));
+  if(hasClockFields){
+    const rawState=src.state;
+    const posNum=typeof src.position_s==='number'&&Number.isFinite(src.position_s)?src.position_s:null;
+    const anchorPosNum=typeof src.anchor_position_s==='number'&&Number.isFinite(src.anchor_position_s)?src.anchor_position_s:posNum;
+    const state=(rawState==='playing'||rawState==='paused')?rawState:'unknown';
+    if(src.night===false||state==='unknown'||anchorPosNum===null){
+      S.filmClock={night:Boolean(src.night),state:'unknown',position_s:null,anchor_at:null,anchor_position_s:null,speed:1,source:src.source||null,offset_s:0};
+    }else{
+      const receivedSec=Date.now()/1000;
+      const serverNowSec=toEpochSec(src.now);
+      const offset_s=serverNowSec!==null?(serverNowSec-receivedSec):0;
+      const anchorAtSec=toEpochSec(src.anchor_at);
+      const speed=typeof src.speed==='number'&&Number.isFinite(src.speed)?src.speed:(state==='paused'?0:1);
+      S.filmClock={
+        night:src.night!==false,
+        state,
+        position_s:posNum!==null?posNum:anchorPosNum,
+        anchor_at:anchorAtSec!==null?anchorAtSec:(receivedSec+offset_s),
+        anchor_position_s:anchorPosNum,
+        speed,
+        source:src.source||null,
+        offset_s
+      };
+    }
+  }else if(fallbackEvent&&typeof fallbackEvent==='object'){
+    const posNum=typeof fallbackEvent.position_s==='number'&&Number.isFinite(fallbackEvent.position_s)?fallbackEvent.position_s:null;
+    if(posNum===null){
+      S.filmClock={night:true,state:'unknown',position_s:null,anchor_at:null,anchor_position_s:null,speed:1,source:'manual',offset_s:0};
+    }else{
+      let nextState=S.filmClock.state==='playing'?'playing':'paused';
+      if(fallbackEvent.kind==='play')nextState='playing';
+      else if(fallbackEvent.kind==='pause')nextState='paused';
+      const nowSec=Date.now()/1000;
+      S.filmClock={
+        night:true,
+        state:nextState,
+        position_s:posNum,
+        anchor_at:nowSec,
+        anchor_position_s:posNum,
+        speed:nextState==='playing'?1:0,
+        source:'manual',
+        offset_s:0
+      };
+    }
+  }
+  renderFilmClock();
+}
+function renderFilmClock(){
+  const stEl=document.getElementById('filmClockState');
+  const playBtn=document.getElementById('filmPlayBtn');
+  const pauseBtn=document.getElementById('filmPauseBtn');
+  const inp=document.getElementById('filmPosInput');
+  const st=S.filmClock?.state||'unknown';
+  if(stEl){
+    stEl.textContent=st;
+    stEl.className='ft-state'+(st==='playing'?' playing':st==='paused'?' paused':'');
+  }
+  if(playBtn)playBtn.classList.toggle('active',st==='playing');
+  if(pauseBtn)pauseBtn.classList.toggle('active',st==='paused');
+  if(inp&&document.activeElement!==inp&&!S.filmPosDirty){
+    const pos=getFilmPositionSeconds();
+    const formatted=pos!==null?formatFilmPosition(pos):'';
+    inp.value=formatted;
+    S.filmPosAutoValue=formatted;
+  }
+}
+async function sendFilmClockEvent(event,opts={}){
+  if(who.name!=='vintos'||!S.film?.title)return null;
+  const cleanEvent={kind:event.kind,source:'page',at:Date.now()};
+  if(typeof event.position_s==='number'&&Number.isFinite(event.position_s))cleanEvent.position_s=event.position_s;
+  if(typeof event.at==='number'&&Number.isFinite(event.at))cleanEvent.at=event.at;
+  try{
+    const r=await fetch(`${base()}/api/game/reelroom/clock`,{
+      method:'POST',headers:auth(true),
+      body:JSON.stringify({title:S.film.title,event:cleanEvent})
+    });
+    const d=await jsonOrError(r);
+    applyFilmClock(d,cleanEvent);
+    return d;
+  }catch(e){
+    if(!opts.silent)appendSticker('⚠','movie clock failed — '+e.message);
+    return null;
+  }
+}
+async function syncFilmClock(){
+  if(who.name!=='vintos'||!S.film?.title)return null;
+  try{
+    const r=await fetch(`${base()}/api/game/reelroom/clock?title=${encodeURIComponent(S.film.title)}`,{headers:auth(),cache:'no-store'});
+    if(!r.ok)return null;
+    const d=await r.json().catch(()=>null);
+    if(d)applyFilmClock(d);
+    return d;
+  }catch(e){return null}
+}
+function startFilmClockSync(){
+  stopFilmClockSync();
+  if(who.name!=='vintos')return;
+  S.clockPollInterval=setInterval(syncFilmClock,15000);
+  S.clockUiInterval=setInterval(renderFilmClock,1000);
+  renderFilmClock();
+}
+function stopFilmClockSync(){
+  if(S.clockPollInterval){clearInterval(S.clockPollInterval);S.clockPollInterval=null}
+  if(S.clockUiInterval){clearInterval(S.clockUiInterval);S.clockUiInterval=null}
+}
+async function endFilmClock(){
+  if(who.name!=='vintos'||!S.film?.title)return false;
+  try{
+    const r=await fetch(`${base()}/api/game/reelroom/clock/end`,{
+      method:'POST',headers:auth(true),
+      body:JSON.stringify({title:S.film.title})
+    });
+    await r.json().catch(()=>({}));
+    return r.ok;
+  }catch(e){
+    return false;
+  }
+}
+function resolveManualPosition(requireExplicit){
+  const inp=document.getElementById('filmPosInput');
+  const raw=inp?inp.value.trim():'';
+  const userProvided=Boolean(raw)&&(S.filmPosDirty||raw!==S.filmPosAutoValue);
+  if(userProvided){
+    const parsed=parseFilmPosition(raw);
+    if(parsed===null)return {valid:false,position_s:null};
+    return {valid:true,position_s:parsed};
+  }
+  if(requireExplicit){
+    if(!raw)return {valid:false,position_s:null};
+    const parsed=parseFilmPosition(raw);
+    if(parsed===null)return {valid:false,position_s:null};
+    return {valid:true,position_s:parsed};
+  }
+  return {valid:true,position_s:getFilmPositionSeconds()};
+}
+async function filmPlay(){
+  const res=resolveManualPosition(false);
+  if(!res.valid){appendSticker('⚠','enter movie position as mm:ss');return null}
+  S.filmPosDirty=false;
+  const ev={kind:'play'};
+  if(res.position_s!==null)ev.position_s=res.position_s;
+  return sendFilmClockEvent(ev);
+}
+async function filmPause(){
+  const res=resolveManualPosition(false);
+  if(!res.valid){appendSticker('⚠','enter movie position as mm:ss');return null}
+  S.filmPosDirty=false;
+  const ev={kind:'pause'};
+  if(res.position_s!==null)ev.position_s=res.position_s;
+  return sendFilmClockEvent(ev);
+}
+async function filmSeek(){
+  const res=resolveManualPosition(true);
+  if(!res.valid||res.position_s===null){appendSticker('⚠','enter movie position as mm:ss to seek');return null}
+  S.filmPosDirty=false;
+  return sendFilmClockEvent({kind:'seek',position_s:res.position_s});
+}
+function cleanVisualDescription(desc){
+  const s=String(desc||'').trim();
+  if(!s)return '';
+  if(/^(none|n\/a|na|null|undefined|unknown|unavailable|no visual|nothing)$/i.test(s))return '';
+  return s;
+}
+function buildMicObservedFacts(d){
+  const sig=d&&typeof d.audio_signature==='object'&&d.audio_signature?d.audio_signature:{};
+  const parts=[];
+  if(typeof sig.rms_energy==='number'&&Number.isFinite(sig.rms_energy))parts.push(`rms_energy=${sig.rms_energy.toFixed(2)}`);
+  if(typeof sig.speech_density==='number'&&Number.isFinite(sig.speech_density))parts.push(`speech_density=${sig.speech_density.toFixed(2)}`);
+  if(typeof sig.spectral_flux==='number'&&Number.isFinite(sig.spectral_flux))parts.push(`spectral_flux=${sig.spectral_flux.toFixed(2)}`);
+  if(typeof sig.peak_db==='number'&&Number.isFinite(sig.peak_db))parts.push(`peak_db=${sig.peak_db.toFixed(1)}`);
+  if(typeof sig.zcr==='number'&&Number.isFinite(sig.zcr))parts.push(`zcr=${sig.zcr.toFixed(2)}`);
+  if(!parts.length)return '';
+  if(typeof d.edge==='string'&&d.edge&&d.edge!=='none')parts.push(`acoustic_edge=${d.edge}`);
+  return 'mic measured: '+parts.join(', ');
+}
+async function observeFilm(payload){
+  if(who.name!=='vintos'||!S.film?.title||S.ending)return null;
+  if(!payload||typeof payload.position_s!=='number'||!Number.isFinite(payload.position_s))return null;
+  if(!payload.seen&&!payload.heard&&!payload.black_frame)return null;
+  try{
+    const body={title:S.film.title,...payload};
+    const r=await fetch(`${base()}/api/game/reelroom/observe`,{
+      method:'POST',headers:auth(true),
+      body:JSON.stringify(body)
+    });
+    if(!r.ok)return null;
+    const d=await r.json().catch(()=>({}));
+    if(d&&d.replan===true&&!S.paused&&!S.ending&&S.planStatus!=='planning'){
+      await generatePlannedActions();
+      renderPlannedStrip();
+    }
+    return d;
+  }catch(e){return null}
+}
+
 async function checkPlannedActions(){
-  if(!S.sessionStart)return;
-  const elapsed=Math.floor((Date.now()-S.sessionStart)/60000);
+  if(S.paused||S.ending)return;
+  let elapsed=null;
+  if(who.name==='vintos'&&S.filmClock&&S.filmClock.state!=='unknown'){
+    if(S.filmClock.state==='paused')return;
+    const filmPos=getFilmPositionSeconds();
+    if(filmPos!==null)elapsed=Math.floor(filmPos/60);
+  }
+  if(elapsed===null){
+    if(!S.sessionStart)return;
+    elapsed=Math.floor((Date.now()-S.sessionStart)/60000);
+  }
   // An act used to fire only DURING its own minute. A phone with its screen off
   // throttles these timers, and a call that failed inside that minute was never
   // tried again, so the act was simply lost. An act is due once its minute has
@@ -632,17 +941,22 @@ async function checkPlannedActions(){
   }
 }
 
-async function fetchRoomFrame(){
+async function fetchRoomFrameWithSource(){
   try{
     const cast=await fetch(`${base()}/api/game/reelroom/cast/frame`,{headers:auth(),cache:'no-store'});
-    if(cast.ok)return cast;
+    if(cast.ok)return {resp:cast,source:'cast'};
   }catch(e){}
-  return fetch(`${base()}/api/game/screenshot`,{method:'POST',headers:auth()});
+  const tv=await fetch(`${base()}/api/game/screenshot`,{method:'POST',headers:auth()});
+  return {resp:tv,source:'tv'};
+}
+async function fetchRoomFrame(){
+  return (await fetchRoomFrameWithSource()).resp;
 }
 
 async function takeScreenshot(){
+  const capturePos=getFilmPositionSeconds();
   try{
-    const resp=await fetchRoomFrame();
+    const {resp,source}=await fetchRoomFrameWithSource();
     if(resp.ok){
       const blob=await resp.blob();
       const url=URL.createObjectURL(blob);
@@ -653,8 +967,9 @@ async function takeScreenshot(){
       S.screenshotUrl=url;
       // Hold the actual frame, not just Gemma's caption of it, so the very next thing
       // she says rides this picture to the frontier model (server labels it as the TV).
+      let b64=null;
       try{
-        const b64=await new Promise((res,rej)=>{const fr=new FileReader();fr.onload=()=>res(String(fr.result).split(',')[1]);fr.onerror=rej;fr.readAsDataURL(blob)});
+        b64=await new Promise((res,rej)=>{const fr=new FileReader();fr.onload=()=>res(String(fr.result).split(',')[1]);fr.onerror=rej;fr.readAsDataURL(blob)});
         if(b64)S.pendingFrame={b64,at:Date.now()};
       }catch(_){}
       document.getElementById('ssImg').src=url;
@@ -662,7 +977,7 @@ async function takeScreenshot(){
       document.getElementById('screenshotPanel').classList.remove('protected');
       document.getElementById('screenshotPanel').classList.add('on');
       // Tonal delta from screenshot via Velaris
-      await analyzeScreenshotTone(url,ts);
+      await analyzeScreenshotTone(url,ts,{source,capturePos,b64});
       return true;
     }
     const d=await resp.json().catch(()=>({}));
@@ -720,15 +1035,18 @@ function updateToneBadge(edge){
   badge.style.borderColor=c;badge.style.color=c;
 }
 
-async function analyzeScreenshotTone(imgUrl,ts){
+async function analyzeScreenshotTone(imgUrl,ts,meta={}){
   // Convert blob url to base64 for Velaris
   try{
-    const resp=await fetch(imgUrl);
-    const blob=await resp.blob();
-    const b64=await new Promise(res=>{const r=new FileReader();r.onload=()=>res(r.result.split(',')[1]);r.readAsDataURL(blob)});
+    let b64=meta.b64||null;
+    if(!b64){
+      const resp=await fetch(imgUrl);
+      const blob=await resp.blob();
+      b64=await new Promise(res=>{const r=new FileReader();r.onload=()=>res(r.result.split(',')[1]);r.readAsDataURL(blob)});
+    }
     const elapsed=Math.floor((Date.now()-S.sessionStart)/60000);
     const raw=await velarisChat(
-      `You are ${elapsed} minutes into watching "${S.film.title}". I am sending you a screenshot of what is on the TV right now.\n\nRate the current moment on three axes (0.0–1.0):\n- intensity: how much energy/weight the scene carries\n- clarity: how legible/coherent what is happening is\n- stability: how stable/settled the scene feels\n\nAlso name if an edge just occurred: surge, drop, fracture, veil, reveal, or none.\nAlso write one short phrase describing what you see (visual_description).\n\nReply ONLY with JSON: {"intensity":0.0,"clarity":0.0,"stability":0.0,"edge":"none","visual_description":""}`,
+      `You are ${elapsed} minutes into watching "${S.film.title}". I am sending you a screenshot of what is on the TV right now.\n\nRate the current moment on three axes (0.0–1.0):\n- intensity: how much energy/weight the scene carries\n- clarity: how legible/coherent what is happening is\n- stability: how stable/settled the scene feels\n\nAlso name if an edge just occurred: surge, drop, fracture, veil, reveal, or none.\nAlso write one short phrase describing what you see (visual_description). If the frame is blank or blocked, set black_frame true and do not invent a description.\n\nReply ONLY with JSON: {"intensity":0.0,"clarity":0.0,"stability":0.0,"edge":"none","visual_description":"","black_frame":false}`,
       'Return only JSON.',
       [],
       b64,
@@ -740,12 +1058,27 @@ async function analyzeScreenshotTone(imgUrl,ts){
       updateToneSignal(d.intensity||0.5,d.clarity||0.7,d.stability||0.8);
       const mins=Math.floor(elapsed/60),secs=elapsed%60;
       addToSessionMap({timestamp:`${String(mins).padStart(2,'0')}:${String(secs).padStart(2,'0')}`,edge:d.edge||'none',confidence:1.0,visual_description:d.visual_description||'',source:'screenshot'});
+      const seen=cleanVisualDescription(d.visual_description);
+      if(who.name==='vintos'&&(seen||d.black_frame===true)&&typeof meta.capturePos==='number'&&Number.isFinite(meta.capturePos)){
+        const obs={
+          seen,
+          source:meta.source==='cast'?'cast':'tv',
+          position_s:meta.capturePos,
+          scene_change:d.scene_change===true
+        };
+        if(typeof d.confidence==='number'&&Number.isFinite(d.confidence))obs.confidence=d.confidence;
+        if(typeof d.black_frame==='boolean')obs.black_frame=d.black_frame;
+        if(typeof d.mood==='string'&&d.mood.trim())obs.mood=d.mood.trim();
+        if(d.present!==undefined)obs.present=d.present;
+        await observeFilm(obs);
+      }
     }
   }catch(e){}
 }
 
 // ── INTERRUPTION CONSIDERATION ──
 async function considerInterruption(edgeTriggered=false){
+  if(S.paused||S.ending)return;
   const minsSince=(Date.now()-S.lastInterruption)/60000;
   if(!edgeTriggered && minsSince<8)return;
   if(edgeTriggered && minsSince<3)return; // edge-triggered: shorter minimum gap
@@ -831,31 +1164,268 @@ async function grabFrame(){
   }catch(e){return null}
 }
 
+const CLIENT_TURN_ID_RE=/^[A-Za-z0-9._:-]{1,80}$/;
+function isValidClientTurnId(id){return typeof id==='string'&&CLIENT_TURN_ID_RE.test(id)}
+function makeClientTurnId(){return 'rt_'+Date.now().toString(36)+'_'+Math.random().toString(36).slice(2,10)}
 function unsentKey(){return 'reel.unsent.'+who.name+'.'+(S.film?.title||'');}
 function readUnsent(){try{return JSON.parse(localStorage.getItem(unsentKey())||'[]')}catch(e){return []}}
 function saveUnsent(items){localStorage.setItem(unsentKey(),JSON.stringify(items))}
+function updateUnsentItem(id,patch){
+  const items=readUnsent();
+  let changed=false;
+  const next=items.map(item=>{
+    if(item.id!==id)return item;
+    changed=true;
+    return {...item,...patch};
+  });
+  if(changed)saveUnsent(next);
+}
+function removeUnsentItem(id){
+  saveUnsent(readUnsent().filter(item=>item.id!==id));
+}
+function spokenKey(){return 'reel.spoken.'+who.name+'.'+(S.film?.title||'');}
+function readSpokenTurns(){try{const d=JSON.parse(localStorage.getItem(spokenKey())||'{}');return d&&typeof d==='object'?d:{}}catch(e){return {}}}
+function hasSpokenTurn(turnId){
+  if(!isValidClientTurnId(turnId))return false;
+  return Object.prototype.hasOwnProperty.call(readSpokenTurns(),turnId);
+}
+function markTurnSpoken(turnId,text){
+  if(!isValidClientTurnId(turnId))return;
+  const map=readSpokenTurns();
+  map[turnId]=String(text||'');
+  const keys=Object.keys(map);
+  if(keys.length>200){for(const k of keys.slice(0,keys.length-200))delete map[k];}
+  localStorage.setItem(spokenKey(),JSON.stringify(map));
+}
+function findTurnBubble(turnId,msgRole){
+  if(!turnId)return null;
+  const log=document.getElementById('chatLog');
+  if(!log||!log.children)return null;
+  for(let i=log.children.length-1;i>=0;i--){
+    const el=log.children[i];
+    if(el.dataset&&el.dataset.turnId===turnId&&el.dataset.msgRole===msgRole)return el;
+  }
+  return null;
+}
+function upsertAssistantTurn(turnId,text){
+  const existing=findTurnBubble(turnId,'assistant');
+  if(existing){
+    const bodyEl=existing.querySelector('.msg-body');
+    if(bodyEl)bodyEl.textContent=text;
+    else existing.textContent=text;
+  }else{
+    appendMsg(who.name,text,{turnId,msgRole:'assistant'});
+  }
+  const idx=S.chatHistory.findIndex(m=>m.role==='assistant'&&m.client_turn_id===turnId);
+  if(idx!==-1){
+    S.chatHistory[idx].content=text;
+  }else{
+    const userIdx=S.chatHistory.findIndex(m=>m.role==='user'&&m.client_turn_id===turnId);
+    const row={role:'assistant',content:text};
+    if(isValidClientTurnId(turnId))row.client_turn_id=turnId;
+    if(userIdx!==-1)S.chatHistory.splice(userIdx+1,0,row);
+    else S.chatHistory.push(row);
+  }
+}
+function removeAssistantTurn(turnId){
+  const existing=findTurnBubble(turnId,'assistant');
+  if(existing&&existing.parentNode)existing.parentNode.removeChild(existing);
+  const idx=S.chatHistory.findIndex(m=>m.role==='assistant'&&m.client_turn_id===turnId);
+  if(idx!==-1)S.chatHistory.splice(idx,1);
+}
+function getHistoryBeforeTurn(turnId){
+  const idx=S.chatHistory.findIndex(m=>m.role==='user'&&m.client_turn_id===turnId);
+  const slice=idx!==-1?S.chatHistory.slice(0,idx):S.chatHistory.slice();
+  return slice.map(m=>{
+    const row={role:m.role,content:m.content};
+    if(isValidClientTurnId(m.client_turn_id))row.client_turn_id=m.client_turn_id;
+    return row;
+  });
+}
+function clearRetrySticker(turnId){
+  const log=document.getElementById('chatLog');
+  if(!log||!log.children)return;
+  for(let i=log.children.length-1;i>=0;i--){
+    const el=log.children[i];
+    if(el.dataset&&el.dataset.retryTurnId===turnId&&el.parentNode)el.parentNode.removeChild(el);
+  }
+}
+function showRetrySticker(turnId,label){
+  clearRetrySticker(turnId);
+  const log=document.getElementById('chatLog');
+  const div=document.createElement('div');
+  div.className='action-sticker';
+  div.dataset.retryTurnId=turnId;
+  const icon=document.createElement('span');icon.className='sticker-emoji';icon.textContent='⚠';
+  const txt=document.createElement('span');txt.textContent=label;
+  const btn=document.createElement('button');
+  btn.className='retry-btn';
+  btn.textContent='retry';
+  btn.onclick=()=>retryTurn(turnId);
+  div.appendChild(icon);div.appendChild(txt);div.appendChild(btn);
+  log.appendChild(div);
+  if(div.scrollIntoView)div.scrollIntoView({behavior:'smooth',block:'end'});
+  return div;
+}
 function restoreUnsent(){
   const items=readUnsent();
+  const remaining=[];
   for(const item of items){
+    if(who.name==='vintos'&&isValidClientTurnId(item.id)){
+      const hasAssistant=S.chatHistory.some(m=>m.role==='assistant'&&m.client_turn_id===item.id&&String(m.content||'').trim());
+      if(hasAssistant){
+        markTurnSpoken(item.id,S.chatHistory.find(m=>m.role==='assistant'&&m.client_turn_id===item.id)?.content||'');
+        continue;
+      }
+      if(!S.chatHistory.some(m=>m.role==='user'&&m.client_turn_id===item.id)){
+        appendMsg('gloria',item.text,{turnId:item.id,msgRole:'user'});
+        S.chatHistory.push({role:'user',content:item.text,client_turn_id:item.id});
+      }
+      if(item.previewText&&!findTurnBubble(item.id,'assistant')){
+        appendMsg(who.name,item.previewText,{turnId:item.id,msgRole:'assistant'});
+      }
+      remaining.push(item);
+      showRetrySticker(item.id,'previous message did not receive a confirmed reply');
+      continue;
+    }
     const found=S.chatHistory.some((m,i)=>m.role==='user'&&m.content===item.text&&S.chatHistory[i+1]?.role==='assistant');
     if(found)continue;
     if(!S.chatHistory.some(m=>m.role==='user'&&m.content===item.text)){
       appendMsg('gloria',item.text);S.chatHistory.push({role:'user',content:item.text});
     }
+    remaining.push(item);
     appendSticker('⚠','previous message did not receive a confirmed reply');
   }
+  saveUnsent(remaining);
+}
+
+async function readNdjsonStream(response,onFrame){
+  let buffer='';
+  const handleLine=async(line)=>{
+    const trimmed=line.replace(/\r$/,'').trim();
+    if(!trimmed)return;
+    const frame=JSON.parse(trimmed);
+    await onFrame(frame);
+  };
+  if(response.body&&typeof response.body.getReader==='function'){
+    const reader=response.body.getReader();
+    const decoder=new TextDecoder();
+    while(true){
+      const {value,done}=await reader.read();
+      if(done)break;
+      buffer+=decoder.decode(value,{stream:true});
+      let nl;
+      while((nl=buffer.indexOf('\n'))!==-1){
+        const line=buffer.slice(0,nl);
+        buffer=buffer.slice(nl+1);
+        await handleLine(line);
+      }
+    }
+    buffer+=decoder.decode();
+    if(buffer.trim())await handleLine(buffer);
+  }else{
+    const text=await response.text();
+    for(const line of text.split('\n'))await handleLine(line);
+  }
+}
+
+async function executeTypedVintosTurn(turnId,text,frame){
+  if(!isValidClientTurnId(turnId)||S.inflightTurns.has(turnId))return null;
+  S.inflightTurns.add(turnId);
+  clearRetrySticker(turnId);
+  const pending=readUnsent().find(item=>item.id===turnId)||null;
+  let previewShown=pending&&pending.previewText?pending.previewText:null;
+  let spokeThisTurn=Boolean((pending&&pending.spoken)||hasSpokenTurn(turnId));
+  let speechPromise=null;
+  const speakOnce=(words)=>{
+    if(!words||!String(words).trim()||spokeThisTurn||hasSpokenTurn(turnId))return;
+    spokeThisTurn=true;
+    markTurnSpoken(turnId,words);
+    updateUnsentItem(turnId,{spoken:true});
+    speechPromise=speakOnPhone(words).catch(e=>appendSticker('⚠','phone voice failed — '+e.message));
+  };
+  try{
+    const res=await velarisChat(
+      text,'',getHistoryBeforeTurn(turnId),frame,'speak',text,
+      {
+        earlyText:true,
+        clientTurnId:turnId,
+        onPreview:(preview)=>{
+          const words=String(preview||'');
+          if(!words.trim())return;
+          if(previewShown!==words){
+            upsertAssistantTurn(turnId,words);
+          }
+          previewShown=words;
+          updateUnsentItem(turnId,{previewText:words});
+          speakOnce(words);
+        }
+      }
+    );
+    const fin=res&&res.final?res.final:{};
+    const reply=typeof fin.reply==='string'?fin.reply:'';
+    const journaled=fin.journaled===true;
+    const err=fin.error?String(fin.error):'';
+    if(err||!reply.trim()){
+      if(previewShown){
+        removeAssistantTurn(turnId);
+        updateUnsentItem(turnId,{previewText:null});
+      }
+      showRetrySticker(turnId,err?'his reply failed — '+err:'empty reply — not saved');
+      return {ok:false,journaled:false,error:err||'empty reply'};
+    }
+    if(previewShown!==null){
+      if(res.preview_matches===false||reply!==previewShown){
+        upsertAssistantTurn(turnId,reply);
+        updateUnsentItem(turnId,{previewText:reply});
+      }else{
+        if(!S.chatHistory.some(m=>m.role==='assistant'&&m.client_turn_id===turnId)){
+          upsertAssistantTurn(turnId,reply);
+        }
+      }
+    }else{
+      upsertAssistantTurn(turnId,reply);
+      updateUnsentItem(turnId,{previewText:reply});
+      speakOnce(reply);
+    }
+    if(journaled){
+      removeUnsentItem(turnId);
+      clearRetrySticker(turnId);
+    }else{
+      showRetrySticker(turnId,'reply not confirmed in journal');
+    }
+    return {ok:true,journaled,reply,replayed:Boolean(fin.replayed)};
+  }catch(e){
+    showRetrySticker(turnId,'his reply failed — '+e.message);
+    return {ok:false,journaled:false,error:e.message};
+  }finally{
+    S.inflightTurns.delete(turnId);
+    if(speechPromise)await speechPromise;
+  }
+}
+
+async function retryTurn(turnId){
+  if(who.name!=='vintos'||!isValidClientTurnId(turnId))return null;
+  const item=readUnsent().find(x=>x.id===turnId);
+  if(!item)return null;
+  return executeTypedVintosTurn(item.id,item.text,undefined);
 }
 
 async function sendMessage(){
   const input=document.getElementById('chatInput');
   const text=input.value.trim();if(!text)return;
-  const attempt={id:Date.now()+':'+Math.random(),text};
+  const turnId=makeClientTurnId();
+  const attempt={id:turnId,text,previewText:null,spoken:false};
   saveUnsent([...readUnsent(),attempt]);
   input.value='';autoResize(input);
-  appendMsg('gloria',text);
-  S.chatHistory.push({role:'user',content:text});
+  if(who.name==='vintos'){
+    appendMsg('gloria',text,{turnId,msgRole:'user'});
+    S.chatHistory.push({role:'user',content:text,client_turn_id:turnId});
+  }else{
+    appendMsg('gloria',text);
+    S.chatHistory.push({role:'user',content:text});
+  }
   S.lastInterruption=Date.now();
-  const elapsed=Math.floor((Date.now()-S.sessionStart)/60000);
   // If she grabbed a frame moments ago, it rides THIS turn to the frontier model —
   // mode 'speak' is forced so the picture reaches the speaking voice, not Gemma's look
   // path (the server routes any image with no mode to 'look'). One turn, then it's spent.
@@ -863,29 +1433,36 @@ async function sendMessage(){
   if(S.pendingFrame && (Date.now()-S.pendingFrame.at)<180000) frame=S.pendingFrame.b64;
   S.pendingFrame=null;
   if(!S.paused) frame=(await grabFrame()) || frame;
+  if(who.name==='vintos'){
+    return executeTypedVintosTurn(turnId,text,frame);
+  }
   try{
     const reply=await velarisChat(text,'',S.chatHistory.slice(0,-1),frame,frame?'speak':undefined,text);
     appendMsg(who.name,reply);
     S.chatHistory.push({role:'assistant',content:reply});
-    saveUnsent(readUnsent().filter(item=>item.id!==attempt.id));
-    if(who.name==='vintos') await speakOnPhone(reply).catch(e=>appendSticker('⚠','phone voice failed — '+e.message));
+    removeUnsentItem(attempt.id);
   }catch(e){appendSticker('⚠','his reply failed — '+e.message)}
 }
 
 function autoResize(el){el.style.height='auto';el.style.height=Math.min(el.scrollHeight,80)+'px'}
 
 // ── VELARIS CHAT via /api/game/chat ──
-async function velarisChat(message,context,history,image,mode,counterpartText){
+async function velarisChat(message,context,history,image,mode,counterpartText,opts={}){
   const mapCtx = getSessionMapContext();
   const liveTone = S.sessionStart
     ? `\n\nREELROOM NOW: ${Math.floor((Date.now()-S.sessionStart)/60000)} minutes in; intensity ${S.toneSignal.intensity.toFixed(2)}, clarity ${S.toneSignal.clarity.toFixed(2)}, stability ${S.toneSignal.stability.toFixed(2)}${S.currentEdge?`; last edge ${S.currentEdge}`:''}.`
     : '';
   const fullContext = (context||S.filmContext) + (mapCtx ? '\n\n' + mapCtx : '') + liveTone;
+  const rawHistory=history||S.chatHistory.slice(-10);
   const body={
     message:message,
     context:fullContext,
     film_title:S.film?.title||'',
-    history:history||S.chatHistory.slice(-10),
+    history:rawHistory.map(m=>{
+      const row={role:m.role,content:m.content};
+      if(isValidClientTurnId(m.client_turn_id))row.client_turn_id=m.client_turn_id;
+      return row;
+    }),
     elapsed_min:S.sessionStart?Math.floor((Date.now()-S.sessionStart)/60000):null
   };
   if(image)body.image=image;
@@ -893,9 +1470,54 @@ async function velarisChat(message,context,history,image,mode,counterpartText){
   // His server: "look" (a frame, Gemma) and "decide" (say anything? Gemma; the selected speaking model only
   // if he speaks) keep five-minute checks off Opus/Sonnet/Sol/Grok. Her server ignores the field.
   if(mode)body.mode=mode;
+  const headers=auth(true);
+  const wantEarly=Boolean(opts&&opts.earlyText&&who.name==='vintos');
+  if(wantEarly){
+    headers['Accept']='application/vnd.vintos.reelroom-turn';
+    if(isValidClientTurnId(opts.clientTurnId))body.client_turn_id=opts.clientTurnId;
+  }
   const r=await fetch(`${base()}/api/game/reelroom/chat`,{
-    method:'POST',headers:auth(true),body:JSON.stringify(body)
+    method:'POST',headers,body:JSON.stringify(body)
   });
+  if(wantEarly){
+    const ct=(r.headers&&typeof r.headers.get==='function'?(r.headers.get('content-type')||''):'').split(';')[0].trim().toLowerCase();
+    if(ct==='application/vnd.vintos.reelroom-turn'){
+      let finalFrame=null;
+      await readNdjsonStream(r,async(frame)=>{
+        if(typeof frame.reply_preview==='string'&&typeof opts.onPreview==='function'){
+          await opts.onPreview(frame.reply_preview);
+        }
+        if(frame.final&&typeof frame.final==='object'){
+          finalFrame=frame;
+        }
+      });
+      if(!finalFrame){
+        throw new Error(!r.ok?`server returned ${r.status}`:'connection dropped before confirmation');
+      }
+      return {
+        streamed:true,
+        final:finalFrame.final,
+        preview_matches:finalFrame.preview_matches,
+        client_turn_id:finalFrame.client_turn_id||finalFrame.final.client_turn_id||opts.clientTurnId
+      };
+    }
+    const d=await r.json().catch(()=>({}));
+    if(!r.ok){
+      const errMsg=d.error||d.detail||`server returned ${r.status}`;
+      return {
+        streamed:false,
+        final:{reply:'',error:errMsg,journaled:false,client_turn_id:d.client_turn_id||opts.clientTurnId},
+        preview_matches:true,
+        client_turn_id:d.client_turn_id||opts.clientTurnId
+      };
+    }
+    return {
+      streamed:false,
+      final:d,
+      preview_matches:true,
+      client_turn_id:d.client_turn_id||opts.clientTurnId
+    };
+  }
   const d=await jsonOrError(r);
   if(d.error)throw new Error(d.error);
   if(!d.reply)throw new Error('empty reply');
@@ -937,23 +1559,38 @@ async function callLM(system,user){
 }
 
 // ── UI ──
-function appendMsg(role,text){
+function appendMsg(role,text,opts={}){
   const log=document.getElementById('chatLog');
-  const div=document.createElement('div');div.className=`msg ${role}`;div.textContent=text;
+  const div=document.createElement('div');div.className=`msg ${role}`;
+  if(opts.turnId)div.dataset.turnId=opts.turnId;
+  if(opts.msgRole)div.dataset.msgRole=opts.msgRole;
+  const body=document.createElement('span');body.className='msg-body';body.textContent=text;
+  div.appendChild(body);
   const t=document.createElement('div');t.className='msg-time';t.textContent=fmtTime(Date.now()-(S.sessionStart||Date.now()));
-  div.appendChild(t);log.appendChild(div);div.scrollIntoView({behavior:'smooth',block:'end'});
+  div.appendChild(t);log.appendChild(div);
+  if(div.scrollIntoView)div.scrollIntoView({behavior:'smooth',block:'end'});
+  return div;
 }
 function appendSticker(emoji,label){
   const log=document.getElementById('chatLog');
   const div=document.createElement('div');div.className='action-sticker';
   div.innerHTML=`<span class="sticker-emoji">${emoji}</span><span>${label}</span>`;
-  log.appendChild(div);div.scrollIntoView({behavior:'smooth',block:'end'});
+  log.appendChild(div);
+  if(div.scrollIntoView)div.scrollIntoView({behavior:'smooth',block:'end'});
+  return div;
 }
 function setLoading(t,s){document.getElementById('loadingText').textContent=t;document.getElementById('loadingStep').textContent=s}
 function showScreen(id){document.querySelectorAll('.screen').forEach(s=>s.classList.remove('active'));document.getElementById(id).classList.add('active')}
 function fmtTime(ms){const s=Math.floor(ms/1000),m=Math.floor(s/60),h=Math.floor(m/60);return h>0?`${h}:${String(m%60).padStart(2,'0')}:${String(s%60).padStart(2,'0')}`:`${String(m).padStart(2,'0')}:${String(s%60).padStart(2,'0')}`}
 
 document.getElementById('filmInput').addEventListener('keydown',e=>{if(e.key==='Enter')loadFilm()});
+(function(){
+  const inp=document.getElementById('filmPosInput');
+  if(!inp)return;
+  inp.addEventListener('input',()=>{S.filmPosDirty=true;});
+  inp.addEventListener('keydown',e=>{if(e.key==='Enter')filmSeek();});
+  inp.addEventListener('blur',()=>{if(!inp.value.trim()){S.filmPosDirty=false;renderFilmClock();}});
+})();
 
 // ── SESSION MAP ──────────────────────────────────────────────────
 S.sessionMap = []; // [{timestamp, edge, confidence, transcript_snippet, audio_signature, source, visual_description}]
@@ -1019,31 +1656,47 @@ function stopMic(){
 
 async function analyzeAudio(blob){
   try{
+    const capturePos=getFilmPositionSeconds();
     const elapsed = Math.floor((Date.now() - S.sessionStart) / 1000);
-    const reader = new FileReader();
-    reader.onload = async () => {
-      const b64 = reader.result.split(',')[1];
-      const r = await fetch(`${base()}/api/game/reelroom/audio`, {
-        method:'POST',
-        headers:auth(true),
-        body:JSON.stringify({audio_b64:b64, elapsed_seconds:elapsed, prev_signature:S.prevSignature})
-      });
-      const d = await r.json();
-      S.prevSignature = d.audio_signature || {};
-      const entry = {...d, source:'audio'};
-      addToSessionMap(entry);
-      if(d.edge && d.edge !== 'none'){
-        updateToneSignal(
-          d.audio_signature?.rms_energy || S.toneSignal.intensity,
-          d.audio_signature?.speech_density || S.toneSignal.clarity,
-          1 - (d.audio_signature?.spectral_flux || 0)
-        );
-        appendSticker('🎙', `${d.edge} — ${d.timestamp} (${Math.round(d.confidence*100)}%)`);
-      } else {
-        appendSticker('🎙', `listened — ${d.timestamp}`);
+    const b64 = await new Promise((res,rej)=>{
+      const reader = new FileReader();
+      reader.onload = () => res(String(reader.result||'').split(',')[1]||'');
+      reader.onerror = rej;
+      reader.readAsDataURL(blob);
+    });
+    const r = await fetch(`${base()}/api/game/reelroom/audio`, {
+      method:'POST',
+      headers:auth(true),
+      body:JSON.stringify({audio_b64:b64, elapsed_seconds:elapsed, prev_signature:S.prevSignature})
+    });
+    const d = await r.json();
+    S.prevSignature = d.audio_signature || {};
+    const entry = {...d, source:'audio'};
+    addToSessionMap(entry);
+    if(d.edge && d.edge !== 'none'){
+      updateToneSignal(
+        d.audio_signature?.rms_energy || S.toneSignal.intensity,
+        d.audio_signature?.speech_density || S.toneSignal.clarity,
+        1 - (d.audio_signature?.spectral_flux || 0)
+      );
+      appendSticker('🎙', `${d.edge} — ${d.timestamp} (${Math.round(d.confidence*100)}%)`);
+    } else {
+      appendSticker('🎙', `listened — ${d.timestamp}`);
+    }
+    if(who.name==='vintos'&&typeof capturePos==='number'&&Number.isFinite(capturePos)){
+      const heard=buildMicObservedFacts(d);
+      if(heard){
+        const obs={
+          heard,
+          channel:'unsure',
+          source:'phone_mic',
+          position_s:capturePos,
+          scene_change:false
+        };
+        if(typeof d.confidence==='number'&&Number.isFinite(d.confidence))obs.confidence=d.confidence;
+        await observeFilm(obs);
       }
-    };
-    reader.readAsDataURL(blob);
+    }
   }catch(e){
     appendSticker('⚠','audio analysis failed');
   }
@@ -1053,13 +1706,18 @@ async function analyzeAudio(blob){
 
 async function endSession(){
   if(!confirm('End the session and save '+who.her+' memory?')) return;
+  S.ending=true;
   document.getElementById('endBtn').style.display='none';
   showScreen('loadingScreen');
   setLoading(who.She+' is writing '+who.her+' memory of this…','');
   clearInterval(S.screenshotInterval);
   clearInterval(S.interruptInterval);
   clearInterval(S.actionInterval);
+  stopFilmClockSync();
   stopCast();stopWatchForCast();S.paused=false;
+  if(who.name==='vintos'&&S.film?.title){
+    if(!await endFilmClock())appendSticker('⚠','film clock could not close');
+  }
   try{
     const r=await fetch(`${base()}/api/game/reelroom/summary`,{
       method:'POST',
