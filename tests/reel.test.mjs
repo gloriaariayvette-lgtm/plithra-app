@@ -931,14 +931,14 @@ test('Film map clock controls, new night unknown event, resume/periodic clock po
 
   // 4) Manual Seek with empty/invalid input sends nothing
   env.clearCalls();
-  env.document.getElementById('filmPosInput').value = '';
+  env.document.getElementById('filmPosInput').value = ''; env.document.getElementById('filmPosInput').dispatchEvent('input');
   await env.ctx.filmSeek();
-  env.document.getElementById('filmPosInput').value = '99:99';
+  env.document.getElementById('filmPosInput').value = '99:99'; env.document.getElementById('filmPosInput').dispatchEvent('input');
   await env.ctx.filmSeek();
   assert.equal(getClockCalls(env.fetchCalls).length, 0, 'invalid/empty seek does not send guessed event');
 
   // 5) Manual Play at 30:34 -> playing at 1834s; advance 90s -> Pause sends live 1924s (and leaves companion unpaused)
-  env.document.getElementById('filmPosInput').value = '30:34';
+  env.document.getElementById('filmPosInput').value = '30:34'; env.document.getElementById('filmPosInput').dispatchEvent('input');
   await env.ctx.filmPlay();
   assert.deepEqual(JSON.parse(getClockCalls(env.fetchCalls)[0].body), {
     title: 'Alien (1979)',
@@ -967,7 +967,7 @@ test('Film map clock controls, new night unknown event, resume/periodic clock po
   assert.equal(env.ctx.S.plannedActions[0].fired, false, 'paused movie clock does not expire actions');
 
   // Seek to 10:00 and Play -> wall clock is >20m, but film clock is 10m -> fires a1 (minute 10), NOT a2 (minute 33)
-  env.document.getElementById('filmPosInput').value = '10:00';
+  env.document.getElementById('filmPosInput').value = '10:00'; env.document.getElementById('filmPosInput').dispatchEvent('input');
   await env.ctx.filmSeek();
   await env.ctx.filmPlay();
   await env.ctx.checkPlannedActions();
@@ -1084,6 +1084,9 @@ test('Capture-time position on screenshot (cast/tv) and mic observe, no scene_ch
   assert.equal(tvObs.source, 'tv');
   assert.equal(tvObs.position_s, tvCapturePos);
   assert.equal(tvObs.scene_change, true);
+  const lookCalls=getChatCalls(env.fetchCalls).filter(c=>JSON.parse(c.body).mode==='look');
+  assert.match(JSON.parse(lookCalls.at(-1).body).message,/scene_change true only/);
+  assert.match(JSON.parse(lookCalls.at(-1).body).message,/Previous observed frame: /);
   assert.equal(planCalls, 1, 'replan triggered when allowed and not paused');
 
   // 4) When companion is paused (her stop), replan: true must NOT call /plan
@@ -1102,9 +1105,7 @@ test('Capture-time position on screenshot (cast/tv) and mic observe, no scene_ch
   assert.equal(micObs.channel, 'unsure');
   assert.equal(micObs.position_s, micCapturePos, 'mic observe uses capture-time position');
   assert.equal(micObs.scene_change, false);
-  assert.ok(micObs.heard.includes('rms_energy=0.72'));
-  assert.ok(micObs.heard.includes('speech_density=0.35'));
-  assert.ok(micObs.heard.includes('spectral_flux=0.24'));
+  assert.equal(micObs.heard,'The sound suddenly swelled.');
   assert.equal(micObs.heard.includes('invented dialogue'), false, 'must never forward unverified/invented dialogue');
   assert.equal(micObs.seen, undefined);
 
@@ -1216,4 +1217,24 @@ test('Early text: failure in final frame after preview removes unjournaled previ
   assert.equal(env.ctx.findTurnBubble(turnId, 'assistant').querySelector('.msg-body').textContent, 'Watch the corridor.');
   assert.deepEqual(getSpeakTexts(env.fetchCalls), ['Watch the corridor.'], 'not spoken twice');
   assert.equal(env.ctx.readUnsent().length, 0);
+});
+
+
+test('DB review: stale focused position pauses at current film time', async()=>{
+ const env=createReelEnv({fetchHandler:async(q)=>{if(q.url.includes('/clock')&&q.method==='POST'){const e=JSON.parse(q.body).event;return makeJsonResponse({ok:true,applied:true,state:e.kind==='play'?'playing':'paused',position_s:e.position_s??null,source:'page'});}}});
+ await flushMicrotasks(); env.ctx.S.film={title:'Alien'};env.ctx.S.sessionStart=env.ctx.Date.now();
+ const inp=env.document.getElementById('filmPosInput');env.document.activeElement=inp;inp.value='10:00';inp.dispatchEvent('input');
+ await env.ctx.filmPlay();env.advanceMs(300000);env.ctx.renderFilmClock();await env.ctx.filmPause();
+ assert.deepEqual(getClockCalls(env.fetchCalls).filter(c=>c.method==='POST').map(c=>JSON.parse(c.body).event.position_s),[600,900]);
+});
+for(const ok of [true,false])test('DB review: replan preserves fired actions and prior plan on failure '+ok,async()=>{
+ const env=createReelEnv({fetchHandler:async(q)=>{if(q.url.includes('/observe'))return makeJsonResponse({ok:true,replan:true});if(q.url.includes('/plan'))return ok?makeJsonResponse({status:'planned',actions:[{id:'n',minute:50,action_type:'line',emoji:'x'}]}):makeJsonResponse({detail:'busy'},{status:502});}});
+ await flushMicrotasks();env.ctx.S.film={title:'Alien'};env.ctx.S.planStatus='planned';env.ctx.S.plannedActions=[{id:'a',minute:5,fired:true},{id:'b',minute:40,fired:false}];
+ await env.ctx.observeFilm({seen:'ship',position_s:600,source:'tv',scene_change:true});
+ assert.equal(JSON.stringify(env.ctx.S.plannedActions.map(a=>[a.id,!!a.fired])),JSON.stringify([['a',true],[ok?'n':'b',false]]));
+});
+test('DB review: mistaken forward seek does not consume unfired action',async()=>{
+ const env=createReelEnv();await flushMicrotasks();env.ctx.S.film={title:'Alien'};env.ctx.S.sessionStart=env.ctx.Date.now();env.ctx.S.plannedActions=[{id:'a',minute:10,action_type:'message_gloria',payload:'fixture',fired:false}];
+ env.ctx.applyFilmClock({night:true,state:'playing',position_s:2400});await env.ctx.checkPlannedActions();assert.equal(env.ctx.S.plannedActions[0].fired,false);assert.equal(env.ctx.S.plannedActions[0].expired,true);
+ env.ctx.applyFilmClock({night:true,state:'playing',position_s:600});await env.ctx.checkPlannedActions();assert.equal(env.ctx.S.plannedActions[0].fired,true);
 });

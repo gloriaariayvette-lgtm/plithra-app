@@ -351,6 +351,7 @@ async function resumeSession(){
     return row;
   });
   S.sessionMap=(d.session_map||[]);
+  S.previousFilmView=[...S.sessionMap].reverse().find(e=>e.visual_description)?.visual_description||'';
   S.plannedActions=(d.planned_actions||[]).map(a=>({...a,firing:false}));
   S.sessionStart=Date.now()-(d.elapsed_seconds||0)*1000;
   S.lastInterruption=Date.now();
@@ -453,7 +454,7 @@ async function startRoom(){
   unlockPhoneAudio();
   showScreen('loadingScreen');
   setLoading(who.She+' is reading the film…','building '+who.her+' understanding');
-  S.sessionStart=Date.now();S.lastInterruption=Date.now();S.chatHistory=[];
+  S.sessionStart=Date.now();S.lastInterruption=Date.now();S.chatHistory=[];S.plannedActions=[];S.previousFilmView='';
   S.filmContext=buildFilmContext();
   resetFilmClock();
   if(who.name==='vintos'&&S.film?.title){
@@ -504,13 +505,15 @@ TONAL SHIFTS: ${(f.tonal_shifts||[]).map(t=>`~${t.minute}min: ${t.from}→${t.to
 // ── PLANNED ACTIONS (via Velaris) ──
 async function generatePlannedActions(){
   const f=S.film;
-  S.planStatus='planning';S.planError='';S.plannedActions=[];
+  if(S.planStatus==='planning')return;
+  S.planStatus='planning';S.planError='';
   try{
     if(who.name==='vintos'){
       const r=await fetch(`${base()}/api/game/reelroom/plan`,{method:'POST',headers:auth(true),body:JSON.stringify({film:f})});
       const d=await jsonOrError(r);
       if(!Array.isArray(d.actions))throw new Error('his server returned no action list');
-      S.plannedActions=d.actions.map(a=>({...a,fired:false}));
+      const completed=S.plannedActions.filter(a=>a.fired||a.firing);
+      S.plannedActions=[...completed,...d.actions.filter(a=>!completed.some(old=>old.id===a.id)).map(a=>({...a,fired:false}))];
       S.planStatus=d.status||'planned';
     }else{
       const raw=await velarisChat(
@@ -524,7 +527,7 @@ async function generatePlannedActions(){
     }
   }catch(e){
     console.error('[ReelRoom] planned parse fail:',e.message);
-    S.planStatus='failed';S.planError=e.message;S.plannedActions=[];
+    S.planStatus='failed';S.planError=e.message;
   }
 }
 
@@ -825,7 +828,7 @@ async function endFilmClock(){
 function resolveManualPosition(requireExplicit){
   const inp=document.getElementById('filmPosInput');
   const raw=inp?inp.value.trim():'';
-  const userProvided=Boolean(raw)&&(S.filmPosDirty||raw!==S.filmPosAutoValue);
+  const userProvided=S.filmPosDirty;
   if(userProvided){
     const parsed=parseFilmPosition(raw);
     if(parsed===null)return {valid:false,position_s:null};
@@ -839,10 +842,14 @@ function resolveManualPosition(requireExplicit){
   }
   return {valid:true,position_s:getFilmPositionSeconds()};
 }
+function finishManualPosition(){
+  const inp=document.getElementById('filmPosInput');
+  S.filmPosDirty=false;S.filmPosAutoValue=inp.value;inp.blur?.();
+}
 async function filmPlay(){
   const res=resolveManualPosition(false);
   if(!res.valid){appendSticker('⚠','enter movie position as mm:ss');return null}
-  S.filmPosDirty=false;
+  finishManualPosition();
   const ev={kind:'play'};
   if(res.position_s!==null)ev.position_s=res.position_s;
   return sendFilmClockEvent(ev);
@@ -850,7 +857,7 @@ async function filmPlay(){
 async function filmPause(){
   const res=resolveManualPosition(false);
   if(!res.valid){appendSticker('⚠','enter movie position as mm:ss');return null}
-  S.filmPosDirty=false;
+  finishManualPosition();
   const ev={kind:'pause'};
   if(res.position_s!==null)ev.position_s=res.position_s;
   return sendFilmClockEvent(ev);
@@ -858,7 +865,7 @@ async function filmPause(){
 async function filmSeek(){
   const res=resolveManualPosition(true);
   if(!res.valid||res.position_s===null){appendSticker('⚠','enter movie position as mm:ss to seek');return null}
-  S.filmPosDirty=false;
+  finishManualPosition();
   return sendFilmClockEvent({kind:'seek',position_s:res.position_s});
 }
 function cleanVisualDescription(desc){
@@ -868,16 +875,8 @@ function cleanVisualDescription(desc){
   return s;
 }
 function buildMicObservedFacts(d){
-  const sig=d&&typeof d.audio_signature==='object'&&d.audio_signature?d.audio_signature:{};
-  const parts=[];
-  if(typeof sig.rms_energy==='number'&&Number.isFinite(sig.rms_energy))parts.push(`rms_energy=${sig.rms_energy.toFixed(2)}`);
-  if(typeof sig.speech_density==='number'&&Number.isFinite(sig.speech_density))parts.push(`speech_density=${sig.speech_density.toFixed(2)}`);
-  if(typeof sig.spectral_flux==='number'&&Number.isFinite(sig.spectral_flux))parts.push(`spectral_flux=${sig.spectral_flux.toFixed(2)}`);
-  if(typeof sig.peak_db==='number'&&Number.isFinite(sig.peak_db))parts.push(`peak_db=${sig.peak_db.toFixed(1)}`);
-  if(typeof sig.zcr==='number'&&Number.isFinite(sig.zcr))parts.push(`zcr=${sig.zcr.toFixed(2)}`);
-  if(!parts.length)return '';
-  if(typeof d.edge==='string'&&d.edge&&d.edge!=='none')parts.push(`acoustic_edge=${d.edge}`);
-  return 'mic measured: '+parts.join(', ');
+  if(!d||d.note||!(d.confidence>0))return '';
+  return ({surge:'The sound suddenly swelled.',drop:'The sound suddenly fell quiet.',fracture:'The sound changed abruptly.'})[d.edge]||'';
 }
 async function observeFilm(payload){
   if(who.name!=='vintos'||!S.film?.title||S.ending)return null;
@@ -917,10 +916,14 @@ async function checkPlannedActions(){
   // arrived and stays due until it lands: late is better than never. One per tick,
   // earliest first, so a catch-up cannot become a storm; three failures and it is
   // let go with the failure already on screen.
-  if(S.plannedActions.some(a=>a.firing))return;
-  for(const a of S.plannedActions){if(!a.fired && elapsed-Number(a.minute)>2){a.fired=true;appendSticker("⚠","planned action expired");}}
+  if(S.planStatus==='planning'||S.plannedActions.some(a=>a.firing))return;
+  for(const a of S.plannedActions){
+    const expired=!a.fired&&elapsed-Number(a.minute)>2;
+    if(expired&&!a.expired)appendSticker("⚠","planned action expired");
+    a.expired=expired;
+  }
   const due=S.plannedActions
-    .filter(a=>!a.fired&&!a.firing&&elapsed>=Number(a.minute)&&(a.failures||0)<3)
+    .filter(a=>!a.fired&&!a.firing&&!a.expired&&elapsed>=Number(a.minute)&&(a.failures||0)<3)
     .sort((a,b)=>Number(a.minute)-Number(b.minute));
   if(!due.length)return;
   const action=due[0];
@@ -1035,6 +1038,7 @@ function updateToneBadge(edge){
   badge.style.borderColor=c;badge.style.color=c;
 }
 
+function filmMinutes(position=getFilmPositionSeconds()){return Math.floor((position===null?(Date.now()-S.sessionStart)/1000:position)/60)}
 async function analyzeScreenshotTone(imgUrl,ts,meta={}){
   // Convert blob url to base64 for Velaris
   try{
@@ -1044,9 +1048,10 @@ async function analyzeScreenshotTone(imgUrl,ts,meta={}){
       const blob=await resp.blob();
       b64=await new Promise(res=>{const r=new FileReader();r.onload=()=>res(r.result.split(',')[1]);r.readAsDataURL(blob)});
     }
-    const elapsed=Math.floor((Date.now()-S.sessionStart)/60000);
+    const elapsed=filmMinutes(meta.capturePos??null);
+    const previous=S.previousFilmView||'';
     const raw=await velarisChat(
-      `You are ${elapsed} minutes into watching "${S.film.title}". I am sending you a screenshot of what is on the TV right now.\n\nRate the current moment on three axes (0.0–1.0):\n- intensity: how much energy/weight the scene carries\n- clarity: how legible/coherent what is happening is\n- stability: how stable/settled the scene feels\n\nAlso name if an edge just occurred: surge, drop, fracture, veil, reveal, or none.\nAlso write one short phrase describing what you see (visual_description). If the frame is blank or blocked, set black_frame true and do not invent a description.\n\nReply ONLY with JSON: {"intensity":0.0,"clarity":0.0,"stability":0.0,"edge":"none","visual_description":"","black_frame":false}`,
+      `You are ${elapsed} minutes into watching "${S.film.title}". I am sending you a screenshot of what is on the TV right now.\n\nRate the current moment on three axes (0.0–1.0):\n- intensity: how much energy/weight the scene carries\n- clarity: how legible/coherent what is happening is\n- stability: how stable/settled the scene feels\n\nAlso name if an edge just occurred: surge, drop, fracture, veil, reveal, or none.\nPrevious observed frame: ${previous||'none'}. Set scene_change true only when the current scene clearly differs from that previous description; false if uncertain or if no previous frame. Also write one short phrase describing what you see (visual_description). If the frame is blank or blocked, set black_frame true and do not invent a description.\n\nReply ONLY with JSON: {"intensity":0.0,"clarity":0.0,"stability":0.0,"edge":"none","visual_description":"","black_frame":false,"scene_change":false}`,
       'Return only JSON.',
       [],
       b64,
@@ -1059,12 +1064,13 @@ async function analyzeScreenshotTone(imgUrl,ts,meta={}){
       const mins=Math.floor(elapsed/60),secs=elapsed%60;
       addToSessionMap({timestamp:`${String(mins).padStart(2,'0')}:${String(secs).padStart(2,'0')}`,edge:d.edge||'none',confidence:1.0,visual_description:d.visual_description||'',source:'screenshot'});
       const seen=cleanVisualDescription(d.visual_description);
+      if(seen&&!d.black_frame)S.previousFilmView=seen;
       if(who.name==='vintos'&&(seen||d.black_frame===true)&&typeof meta.capturePos==='number'&&Number.isFinite(meta.capturePos)){
         const obs={
           seen,
           source:meta.source==='cast'?'cast':'tv',
           position_s:meta.capturePos,
-          scene_change:d.scene_change===true
+          scene_change:Boolean(previous)&&d.black_frame!==true&&d.scene_change===true
         };
         if(typeof d.confidence==='number'&&Number.isFinite(d.confidence))obs.confidence=d.confidence;
         if(typeof d.black_frame==='boolean')obs.black_frame=d.black_frame;
@@ -1082,7 +1088,7 @@ async function considerInterruption(edgeTriggered=false){
   const minsSince=(Date.now()-S.lastInterruption)/60000;
   if(!edgeTriggered && minsSince<8)return;
   if(edgeTriggered && minsSince<3)return; // edge-triggered: shorter minimum gap
-  const elapsed=Math.floor((Date.now()-S.sessionStart)/60000);
+  const elapsed=filmMinutes();
   let raw='';
   try{
     raw=await velarisChat(
@@ -1450,7 +1456,7 @@ function autoResize(el){el.style.height='auto';el.style.height=Math.min(el.scrol
 async function velarisChat(message,context,history,image,mode,counterpartText,opts={}){
   const mapCtx = getSessionMapContext();
   const liveTone = S.sessionStart
-    ? `\n\nREELROOM NOW: ${Math.floor((Date.now()-S.sessionStart)/60000)} minutes in; intensity ${S.toneSignal.intensity.toFixed(2)}, clarity ${S.toneSignal.clarity.toFixed(2)}, stability ${S.toneSignal.stability.toFixed(2)}${S.currentEdge?`; last edge ${S.currentEdge}`:''}.`
+    ? `\n\nREELROOM NOW: ${filmMinutes()} minutes in; intensity ${S.toneSignal.intensity.toFixed(2)}, clarity ${S.toneSignal.clarity.toFixed(2)}, stability ${S.toneSignal.stability.toFixed(2)}${S.currentEdge?`; last edge ${S.currentEdge}`:''}.`
     : '';
   const fullContext = (context||S.filmContext) + (mapCtx ? '\n\n' + mapCtx : '') + liveTone;
   const rawHistory=history||S.chatHistory.slice(-10);
@@ -1463,7 +1469,7 @@ async function velarisChat(message,context,history,image,mode,counterpartText,op
       if(isValidClientTurnId(m.client_turn_id))row.client_turn_id=m.client_turn_id;
       return row;
     }),
-    elapsed_min:S.sessionStart?Math.floor((Date.now()-S.sessionStart)/60000):null
+    elapsed_min:S.sessionStart?filmMinutes():null
   };
   if(image)body.image=image;
   if(counterpartText!==undefined)body.counterpart_text=counterpartText;
