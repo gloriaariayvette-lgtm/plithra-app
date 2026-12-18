@@ -328,6 +328,7 @@ async function resumeSession(){
   renderPlannedStrip();
   const log=document.getElementById('chatLog');log.innerHTML='';
   S.chatHistory.forEach(m=>appendMsg(m.role==='user'?'gloria':who.name,m.content));
+  restoreUnsent();
   document.getElementById('endBtn').style.display='block';
   updateToneSignal(0.5,0.7,0.8);
   takeScreenshot();
@@ -829,9 +830,26 @@ async function grabFrame(){
   }catch(e){return null}
 }
 
+function unsentKey(){return 'reel.unsent.'+who.name+'.'+(S.film?.title||'');}
+function readUnsent(){try{return JSON.parse(localStorage.getItem(unsentKey())||'[]')}catch(e){return []}}
+function saveUnsent(items){localStorage.setItem(unsentKey(),JSON.stringify(items))}
+function restoreUnsent(){
+  const items=readUnsent();
+  for(const item of items){
+    const found=S.chatHistory.some((m,i)=>m.role==='user'&&m.content===item.text&&S.chatHistory[i+1]?.role==='assistant');
+    if(found)continue;
+    if(!S.chatHistory.some(m=>m.role==='user'&&m.content===item.text)){
+      appendMsg('gloria',item.text);S.chatHistory.push({role:'user',content:item.text});
+    }
+    appendSticker('⚠','previous message did not receive a confirmed reply');
+  }
+}
+
 async function sendMessage(){
   const input=document.getElementById('chatInput');
   const text=input.value.trim();if(!text)return;
+  const attempt={id:Date.now()+':'+Math.random(),text};
+  saveUnsent([...readUnsent(),attempt]);
   input.value='';autoResize(input);
   appendMsg('gloria',text);
   S.chatHistory.push({role:'user',content:text});
@@ -848,6 +866,7 @@ async function sendMessage(){
     const reply=await velarisChat(text,'',S.chatHistory.slice(0,-1),frame,frame?'speak':undefined,text);
     appendMsg(who.name,reply);
     S.chatHistory.push({role:'assistant',content:reply});
+    saveUnsent(readUnsent().filter(item=>item.id!==attempt.id));
     if(who.name==='vintos') await speakOnPhone(reply).catch(e=>appendSticker('⚠','phone voice failed — '+e.message));
   }catch(e){appendSticker('⚠','his reply failed — '+e.message)}
 }
