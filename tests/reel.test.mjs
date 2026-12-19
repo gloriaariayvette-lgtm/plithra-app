@@ -4,6 +4,14 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  attachBrowserLifecycle,
+  createPhysloopController,
+} from '../src/js/physloop/index.js';
+import {
+  FakeClock,
+  createMockAudioAdapter,
+} from './physloop/helpers.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REEL_HTML_PATH = path.join(__dirname, '..', 'src', 'reel.html');
@@ -253,6 +261,7 @@ function createReelEnv({ storage, fetchHandler, startNowMs = 1_700_000_000_000, 
     b.dataset.brain = brain;
   }
   reg('div', 'nowPlaying');
+  reg('button', 'physloopSwitch', 'physloop-switch hidden');
   reg('button', 'pauseBtn', 'pause-btn');
   reg('button', 'endBtn', 'end-btn');
   reg('div', 'toneBadge', 'tone-badge');
@@ -398,6 +407,7 @@ function createReelEnv({ storage, fetchHandler, startNowMs = 1_700_000_000_000, 
         method: (init.method || 'GET').toUpperCase(),
         headers: { ...(init.headers || {}) },
         cache: init.cache,
+        keepalive: Boolean(init.keepalive),
         signal: init.signal || null,
         body: init.body !== undefined ? init.body : null
       };
@@ -1800,4 +1810,293 @@ test('Device signs failures & timeout always fall back to unknown and recover cl
   await pollInterval.fn();
   assert.equal(readSignElements(env).bridge.state, 'lit');
   assert.equal(readSignElements(env).mission.state, 'connected');
+});
+
+// ── NUMERIC ROOM LISTENER SWITCH & OPT-IN GUARD TESTS ───────────────────────
+
+function attachPhysloopToReelEnv(env, { listenHandler } = {}) {
+  const clock = new FakeClock(env.ctx.Date.now());
+  const audioAdapter = createMockAudioAdapter();
+  const physloopFetch = async (url, init = {}) => {
+    const rec = {
+      url: String(url),
+      method: (init.method || 'GET').toUpperCase(),
+      headers: { ...(init.headers || {}) },
+      cache: init.cache,
+      keepalive: Boolean(init.keepalive),
+      signal: init.signal || null,
+      body: init.body !== undefined ? init.body : null,
+    };
+    env.fetchCalls.push(rec);
+    if (rec.url.includes('/api/physloop/listen')) {
+      if (listenHandler) return listenHandler(rec);
+      return makeJsonResponse({ listen: true, owner: 'reelroom' });
+    }
+    if (rec.url.includes('/api/physloop/audio')) {
+      return makeJsonResponse({ listen: true, stored: 5 });
+    }
+    if (rec.url.includes('/api/physloop/release')) {
+      return makeJsonResponse({ ok: true });
+    }
+    return makeJsonResponse({ ok: true });
+  };
+
+  const listener = createPhysloopController({
+    getCredentials: () => ({ baseUrl: env.ctx.base(), headers: env.ctx.auth() }),
+    fetch: physloopFetch,
+    clock,
+    audioAdapter,
+    initialForeground: !env.document.hidden,
+    enabled: false,
+    onStateChange: (state) => env.window.syncPhysloopFromState?.(state),
+  });
+  env.window.reelPhysloop = listener;
+  const detach = attachBrowserLifecycle(listener, { doc: env.document, win: env.window });
+  const onPageshow = () => {
+    if (env.document.hidden) env.window.disablePhysloopListener?.({ keepalive: true });
+    else listener.setForeground(true);
+  };
+  env.window.addEventListener('pageshow', onPageshow);
+  env.window.renderPhysloopSwitch?.();
+
+  return {
+    clock,
+    audioAdapter,
+    listener,
+    detach,
+    listens: () => env.fetchCalls.filter(c => c.url.includes('/api/physloop/listen')),
+    releases: () => env.fetchCalls.filter(c => c.url.includes('/api/physloop/release')),
+  };
+}
+
+test('Numeric listener switch HTML/CSS/default state, no localStorage persistence, and explicit film mic untouched', () => {
+  const switchMatches = REEL_HTML.match(/id="physloopSwitch"/g) || [];
+  assert.equal(switchMatches.length, 1, 'exactly one numeric listener switch exists');
+
+  const headerMatch = REEL_HTML.match(/<div class="room-header">([\s\S]*?)<div class="planned-strip"/);
+  assert.ok(headerMatch, 'room-header exists');
+  const headerHtml = headerMatch[1];
+  assert.ok(headerHtml.includes('id="physloopSwitch"'), 'switch is visibly located in active room header');
+  assert.ok(headerHtml.includes('role="switch"'), 'switch uses accessible role="switch"');
+  assert.ok(headerHtml.includes('aria-checked="false"'), 'switch is off by default');
+  assert.ok(headerHtml.includes('onclick="togglePhysloopListener()"'), 'switch invokes togglePhysloopListener');
+
+  // Module script initializes controller disabled (enabled:false) and never auto-starts
+  const moduleMatch = REEL_HTML.match(/<script type="module">([\s\S]*?)<\/script>/);
+  assert.ok(moduleMatch, 'module script exists');
+  assert.match(moduleMatch[1], /enabled\s*:\s*false/);
+  assert.equal(moduleMatch[1].includes('listener.start('), false, 'module script must never auto-start');
+  assert.equal(moduleMatch[1].includes('listener.startNewNight('), false, 'module script must never auto-start');
+
+  // Explicit film mic remains untouched ({audio:true})
+  assert.match(REEL_HTML, /navigator\.mediaDevices\.getUserMedia\(\{audio:true\}\)/);
+
+  const env = createReelEnv();
+  const sw = env.document.getElementById('physloopSwitch');
+  assert.equal(sw.classList.contains('hidden'), false, 'visible in room for vintos');
+  assert.equal(sw.getAttribute('aria-checked'), 'false', 'off by default');
+  assert.equal(sw.textContent, 'listen: off');
+
+  // Velaris hides switch
+  env.ctx.setWho('velaris');
+  assert.equal(sw.classList.contains('hidden'), true, 'hidden for velaris');
+  assert.equal(sw.getAttribute('aria-checked'), 'false');
+
+  // Never persisted in localStorage
+  for (const k of env.localStorage._store.keys()) {
+    assert.equal(/physloop|listener/i.test(k), false, `must not persist listener state (${k})`);
+  }
+});
+
+test('Numeric listener never claims ownership on open, startRoom, resumeSession, background/reopen, or film mic while off', async () => {
+  const gumCalls = [];
+  const env = createReelEnv({
+    fetchHandler: async (req) => {
+      if (req.url.includes('/api/game/reelroom/plan')) return makeJsonResponse({ status: 'planned', actions: [] });
+      if (req.url.includes('/api/game/reelroom/chat')) return makeJsonResponse({ reply: 'Ready.' });
+      if (req.url.includes('/api/game/reelroom/clock')) return makeJsonResponse({ night: true, state: 'unknown', position_s: null });
+      if (req.url.includes('/api/game/reelroom/resume')) {
+        return makeJsonResponse({
+          resumable: true,
+          film_title: 'Solaris',
+          film_year: '1972',
+          elapsed_seconds: 300,
+          chat_history: [{ role: 'assistant', content: 'Welcome back.' }],
+          session_map: [],
+          planned_actions: [],
+        });
+      }
+      if (req.url.includes('/api/game/reelroom/audio')) {
+        return makeJsonResponse({ edge: 'none', timestamp: '05:00', confidence: 0.5, audio_signature: {} });
+      }
+    },
+  });
+  const phys = attachPhysloopToReelEnv(env);
+  await flushMicrotasks();
+
+  // Mock explicit film mic (MediaRecorder + getUserMedia) to verify it stays untouched and never starts numeric listener
+  let lastRecorder = null;
+  const mockTrack = { stopped: false, stop() { this.stopped = true; } };
+  env.ctx.navigator.mediaDevices = {
+    async getUserMedia(constraints) {
+      gumCalls.push(constraints);
+      return { getTracks: () => [mockTrack] };
+    },
+  };
+  env.ctx.MediaRecorder = class {
+    constructor(stream) { this.stream = stream; lastRecorder = this; }
+    start() {}
+    stop() { if (this.onstop) this.onstop(); }
+  };
+  env.ctx.Blob = class { constructor(parts, opts) { this.parts = parts; this.type = opts?.type || ''; } };
+
+  // 1) Cannot enable before entering active room
+  assert.equal(env.ctx.togglePhysloopListener(), false);
+  assert.equal(env.document.getElementById('physloopSwitch').getAttribute('aria-checked'), 'false');
+
+  // 2) startRoom enters active room -> switch remains OFF, zero /api/physloop/listen calls
+  env.ctx.S.film = { title: 'Solaris', year: '1972', runtime_minutes: 167, genre: 'Sci-Fi', director: 'Tarkovsky', logline: '...' };
+  await env.ctx.startRoom();
+  await flushMicrotasks();
+  assert.equal(env.document.getElementById('physloopSwitch').getAttribute('aria-checked'), 'false');
+  assert.equal(phys.listens().length, 0, 'startRoom must not claim ownership while switch is off');
+
+  // 3) resumeSession enters active room -> switch remains OFF, zero /api/physloop/listen calls
+  await env.ctx.resumeSession();
+  await flushMicrotasks();
+  assert.equal(env.document.getElementById('physloopSwitch').getAttribute('aria-checked'), 'false');
+  assert.equal(phys.listens().length, 0, 'resumeSession must not claim ownership while switch is off');
+
+  // 4) Background -> foreground and pagehide -> pageshow while OFF -> zero /api/physloop/listen calls
+  env.document.hidden = true;
+  env.document.visibilityState = 'hidden';
+  env.document.dispatchEvent('visibilitychange');
+  env.window.dispatchEvent('pagehide');
+  env.document.hidden = false;
+  env.document.visibilityState = 'visible';
+  env.document.dispatchEvent('visibilitychange');
+  env.window.dispatchEvent('pageshow');
+  await phys.clock.advance(15_000);
+  assert.equal(phys.listens().length, 0, 'visibilitychange/pageshow must not claim ownership while off');
+  assert.equal(phys.audioAdapter.acquireCalls, 0);
+
+  // 5) Explicit film mic still requests {audio:true} and does not activate numeric listener on stop
+  await env.ctx.startMic();
+  assert.deepEqual(JSON.parse(JSON.stringify(gumCalls)), [{ audio: true }], 'explicit film mic constraints remain untouched');
+  env.ctx.stopMic();
+  await flushMicrotasks();
+  assert.equal(phys.listens().length, 0, 'explicit film mic stop must not start disabled numeric listener');
+  assert.equal(phys.audioAdapter.acquireCalls, 0);
+
+  // 6) Cannot enable while backgrounded or as Velaris
+  env.document.hidden = true;
+  env.document.visibilityState = 'hidden';
+  assert.equal(env.ctx.togglePhysloopListener(), false, 'must not enable while backgrounded');
+  env.document.hidden = false;
+  env.document.visibilityState = 'visible';
+
+  env.ctx.setWho('velaris');
+  assert.equal(env.ctx.togglePhysloopListener(), false, 'must not enable for velaris');
+  assert.equal(phys.listens().length, 0);
+
+  await phys.listener.destroy();
+});
+
+test('Numeric listener switch enables deliberately, stops/releases immediately on off, and cannot restart on background/reopen/leave', async () => {
+  const env = createReelEnv({
+    fetchHandler: async (req) => {
+      if (req.url.includes('/api/game/reelroom/plan')) return makeJsonResponse({ status: 'planned', actions: [] });
+      if (req.url.includes('/api/game/reelroom/chat')) return makeJsonResponse({ reply: 'Ready.' });
+      if (req.url.includes('/api/game/reelroom/clock')) return makeJsonResponse({ night: true, state: 'unknown', position_s: null });
+      if (req.url.includes('/api/game/reelroom/summary')) return makeJsonResponse({ summary: 'Saved.' });
+    },
+  });
+  const phys = attachPhysloopToReelEnv(env);
+  await flushMicrotasks();
+
+  env.ctx.S.film = { title: 'Alien', year: '1979', runtime_minutes: 117, genre: 'Sci-Fi', director: 'Scott', logline: '...' };
+  await env.ctx.startRoom();
+  await flushMicrotasks();
+
+  const sw = env.document.getElementById('physloopSwitch');
+  assert.equal(sw.classList.contains('hidden'), false);
+  assert.equal(sw.getAttribute('aria-checked'), 'false');
+  assert.equal(phys.listens().length, 0);
+
+  // 1) Deliberate user toggle ON -> polls listen and acquires numeric mic
+  assert.equal(env.ctx.togglePhysloopListener(), true);
+  await flushMicrotasks();
+  assert.equal(sw.getAttribute('aria-checked'), 'true');
+  assert.equal(sw.textContent, 'listen: on');
+  assert.equal(phys.listens().length, 1);
+  assert.equal(phys.audioAdapter.activeSessions, 1);
+
+  // Buffer 2 partial samples then deliberately toggle OFF -> immediate stop, drop partial, release
+  phys.audioAdapter.currentSession.emitSample({ rms_db: -42, breath_bpm: null, breath_conf: 0 });
+  phys.audioAdapter.currentSession.emitSample({ rms_db: -41, breath_bpm: null, breath_conf: 0 });
+  assert.equal(phys.listener.getState().bufferedSamples, 2);
+
+  assert.equal(env.ctx.togglePhysloopListener(), false);
+  await flushMicrotasks();
+  assert.equal(sw.getAttribute('aria-checked'), 'false');
+  assert.equal(sw.textContent, 'listen: off');
+  assert.equal(phys.audioAdapter.activeSessions, 0);
+  assert.equal(phys.listener.getState().bufferedSamples, 0);
+  assert.equal(phys.releases().length, 1);
+
+  // 2) Re-enable, then background (visibilitychange hidden) -> immediately stops/releases and flips OFF; returning visible does NOT restart
+  assert.equal(env.ctx.togglePhysloopListener(), true);
+  await flushMicrotasks();
+  assert.equal(phys.audioAdapter.activeSessions, 1);
+
+  env.document.hidden = true;
+  env.document.visibilityState = 'hidden';
+  env.document.dispatchEvent('visibilitychange');
+  await flushMicrotasks();
+  assert.equal(sw.getAttribute('aria-checked'), 'false');
+  assert.equal(phys.audioAdapter.activeSessions, 0);
+  assert.equal(phys.releases().length, 2);
+  assert.equal(phys.releases().at(-1).keepalive, true);
+
+  const listensAfterBg = phys.listens().length;
+  env.document.hidden = false;
+  env.document.visibilityState = 'visible';
+  env.document.dispatchEvent('visibilitychange');
+  await phys.clock.advance(10_000);
+  assert.equal(sw.getAttribute('aria-checked'), 'false');
+  assert.equal(phys.listens().length, listensAfterBg, 'returning from background must not unexpectedly restart');
+  assert.equal(phys.audioAdapter.activeSessions, 0);
+
+  // 3) Re-enable, then pagehide -> stops/releases and flips OFF; pageshow reopen does NOT restart
+  assert.equal(env.ctx.togglePhysloopListener(), true);
+  await flushMicrotasks();
+  assert.equal(phys.audioAdapter.activeSessions, 1);
+
+  env.window.dispatchEvent('pagehide');
+  await flushMicrotasks();
+  assert.equal(sw.getAttribute('aria-checked'), 'false');
+  assert.equal(phys.audioAdapter.activeSessions, 0);
+  assert.equal(phys.releases().length, 3);
+  assert.equal(phys.releases().at(-1).keepalive, true);
+
+  const listensAfterHide = phys.listens().length;
+  env.window.dispatchEvent('pageshow');
+  await phys.clock.advance(10_000);
+  assert.equal(sw.getAttribute('aria-checked'), 'false');
+  assert.equal(phys.listens().length, listensAfterHide, 'bfcache pageshow reopen must not unexpectedly restart');
+  assert.equal(phys.audioAdapter.activeSessions, 0);
+
+  // 4) Re-enable, then leaving room (endSession) -> immediately stops/releases and flips OFF
+  assert.equal(env.ctx.togglePhysloopListener(), true);
+  await flushMicrotasks();
+  assert.equal(phys.audioAdapter.activeSessions, 1);
+
+  env.setConfirm(true);
+  await env.ctx.endSession();
+  await flushMicrotasks();
+  assert.equal(sw.getAttribute('aria-checked'), 'false');
+  assert.equal(phys.audioAdapter.activeSessions, 0);
+  assert.equal(phys.releases().length, 4);
+
+  await phys.listener.destroy();
 });

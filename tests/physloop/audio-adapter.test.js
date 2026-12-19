@@ -1,7 +1,10 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { createBrowserAudioAdapter } from '../../src/js/physloop/physloop-audio-adapter.js';
+import {
+  DEFAULT_AUDIO_CONSTRAINTS,
+  createBrowserAudioAdapter,
+} from '../../src/js/physloop/physloop-audio-adapter.js';
 import { createDeferred } from './helpers.js';
 
 function createMockWebAudioEnv({ gumDeferred = null, addModuleDeferred = null, resumeDeferred = null } = {}) {
@@ -186,7 +189,13 @@ describe('createBrowserAudioAdapter', () => {
       onTrackEnded: () => trackEndedCount++,
     });
 
-    assert.deepEqual(env.lastGumConstraints, { audio: true });
+    assert.deepEqual(env.lastGumConstraints, {
+      audio: {
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false,
+      },
+    });
     assert.equal(env.createdGainNode.gain.value, 0, 'output gain must be strictly 0');
     assert.ok(env.events.includes('connect:source->worklet'));
     assert.ok(env.events.includes('connect:worklet->gain'));
@@ -270,5 +279,38 @@ describe('createBrowserAudioAdapter', () => {
     await assert.rejects(acquirePromise, { name: 'AbortError' });
     assert.equal(env.track.stopped, true);
     assert.equal(env.createdContext.state, 'closed');
+  });
+
+  it('requests echoCancellation, noiseSuppression, and autoGainControl false as non-exact preferences', async () => {
+    const env = createMockWebAudioEnv();
+    const adapter = createBrowserAudioAdapter({
+      workletUrl: '/static/physloop-worklet.js',
+      getUserMedia: env.getUserMedia,
+      AudioContext: env.AudioContext,
+      AudioWorkletNode: env.AudioWorkletNode,
+    });
+
+    const handle = await adapter.acquire();
+    try {
+      assert.deepEqual(DEFAULT_AUDIO_CONSTRAINTS, {
+        audio: {
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false,
+        },
+      });
+      assert.equal(env.lastGumConstraints.video, undefined);
+      assert.equal(typeof env.lastGumConstraints.audio, 'object');
+      assert.equal(env.lastGumConstraints.audio.echoCancellation, false);
+      assert.equal(env.lastGumConstraints.audio.noiseSuppression, false);
+      assert.equal(env.lastGumConstraints.audio.autoGainControl, false);
+      assert.deepEqual(Object.keys(env.lastGumConstraints.audio).sort(), [
+        'autoGainControl',
+        'echoCancellation',
+        'noiseSuppression',
+      ]);
+    } finally {
+      await handle.stop();
+    }
   });
 });

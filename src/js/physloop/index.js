@@ -18,11 +18,15 @@ export {
   roundTo,
 } from './physloop-features.js';
 
-export { createBrowserAudioAdapter } from './physloop-audio-adapter.js';
+export {
+  DEFAULT_AUDIO_CONSTRAINTS,
+  createBrowserAudioAdapter,
+} from './physloop-audio-adapter.js';
 
 export {
   DEFAULTS,
   PhysloopController,
   attachBrowserLifecycle,
+  createDefaultClock,
   createPhysloopController,
 } from './physloop-controller.js';

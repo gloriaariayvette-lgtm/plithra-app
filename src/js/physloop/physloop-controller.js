@@ -42,9 +42,13 @@ export const DEFAULTS = Object.freeze({
   maxSessionMs: 4 * 60 * 60 * 1000, // 4 hours
 });
 
-function createDefaultClock() {
+export function createDefaultClock() {
   return {
-    now: (()=>{const origin=Date.now()-performance.now();return ()=>origin+performance.now();})(),
+    now: () => Date.now(),
+    monotonicNow: () =>
+      typeof globalThis.performance?.now === 'function'
+        ? globalThis.performance.now()
+        : Date.now(),
     setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
     clearTimeout: (id) => globalThis.clearTimeout(id),
   };
@@ -95,6 +99,7 @@ export class PhysloopController {
 
     // Lifecycle & mode flags
     this._destroyed = false;
+    this._enabled = options.enabled ?? true;
     this._active = false;
     this._suspended = false;
     this._foreground = options.initialForeground ?? true;
@@ -106,7 +111,10 @@ export class PhysloopController {
     this._nightStartedAt = null;
     this._leased = false;
     this._leaseExpiresAt = null;
+    this._leaseExpiresAtMono = null;
     this._outageStartedAt = null;
+    this._outageStartedAtMono = null;
+    this._capTimerMonoDeadline = null;
     this._needsRelease = false;
     this._lastStopReason = null;
 
@@ -137,8 +145,37 @@ export class PhysloopController {
 
   // ── Public API ────────────────────────────────────────────────
 
-  start(opts = {}) {
+  setEnabled(enabled, { keepalive = false } = {}) {
     if (this._destroyed) {
+      return Promise.resolve();
+    }
+    const next = Boolean(enabled);
+    if (next === this._enabled) {
+      if (!next && (this._active || this._captureState !== 'idle' || this._needsRelease)) {
+        return this.stop({ keepalive });
+      }
+      return Promise.resolve();
+    }
+    this._enabled = next;
+    if (!next) {
+      return this.stop({ keepalive });
+    }
+    this._emitState();
+    return Promise.resolve();
+  }
+
+  resetNight() {
+    if (this._destroyed) {
+      return;
+    }
+    this._clearCapTimer();
+    this._nightStartedAt = null;
+    this._capped = false;
+    this._micPermissionDenied = false;
+  }
+
+  start(opts = {}) {
+    if (this._destroyed || !this._enabled) {
       return false;
     }
     if (opts && opts.newNight === true) {
@@ -166,7 +203,7 @@ export class PhysloopController {
   }
 
   startNewNight() {
-    if (this._destroyed) {
+    if (this._destroyed || !this._enabled) {
       return false;
     }
     this._sessionGen++;
@@ -180,7 +217,9 @@ export class PhysloopController {
     this._micPermissionDenied = false;
     this._leased = false;
     this._leaseExpiresAt = null;
+    this._leaseExpiresAtMono = null;
     this._outageStartedAt = null;
+    this._outageStartedAtMono = null;
     this._lastStopReason = null;
     this._nightStartedAt = this._clock.now();
     this._active = true;
@@ -194,7 +233,7 @@ export class PhysloopController {
     return true;
   }
 
-  stop() {
+  stop({ keepalive = false } = {}) {
     if (this._destroyed) {
       return Promise.resolve();
     }
@@ -208,11 +247,13 @@ export class PhysloopController {
     this._suspended = false;
     this._leased = false;
     this._leaseExpiresAt = null;
+    this._leaseExpiresAtMono = null;
     this._outageStartedAt = null;
-    this._lastStopReason = 'stopped';
+    this._outageStartedAtMono = null;
+    this._lastStopReason = this._enabled ? 'stopped' : 'disabled';
 
-    const stopCapPromise = this._stopCapture('stop');
-    const releasePromise = this._sendRelease({ keepalive: false });
+    const stopCapPromise = this._stopCapture(this._enabled ? 'stop' : 'disabled');
+    const releasePromise = this._sendRelease({ keepalive });
     this._emitState();
     return Promise.all([stopCapPromise, releasePromise]).then(() => undefined);
   }
@@ -230,7 +271,9 @@ export class PhysloopController {
     this._suspended = true;
     this._leased = false;
     this._leaseExpiresAt = null;
+    this._leaseExpiresAtMono = null;
     this._outageStartedAt = null;
+    this._outageStartedAtMono = null;
     this._lastStopReason = 'suspended';
 
     const stopCapPromise = this._stopCapture('suspend');
@@ -240,7 +283,7 @@ export class PhysloopController {
   }
 
   resume() {
-    if (this._destroyed || !this._active) {
+    if (this._destroyed || !this._enabled || !this._active) {
       return false;
     }
     if (this._capped || this._checkCap()) {
@@ -262,7 +305,7 @@ export class PhysloopController {
 
   setActive(active) {
     if (active) {
-      if (this._capped || this._checkCap()) {
+      if (!this._enabled || this._capped || this._checkCap()) {
         return false;
       }
       if (this._active && this._suspended) {
@@ -295,7 +338,9 @@ export class PhysloopController {
 
       this._leased = false;
       this._leaseExpiresAt = null;
+      this._leaseExpiresAtMono = null;
       this._outageStartedAt = null;
+      this._outageStartedAtMono = null;
       this._lastStopReason = 'background';
 
       this._stopCapture('background');
@@ -330,7 +375,9 @@ export class PhysloopController {
 
     this._leased = false;
     this._leaseExpiresAt = null;
+    this._leaseExpiresAtMono = null;
     this._outageStartedAt = null;
+    this._outageStartedAtMono = null;
     this._lastStopReason = 'page_leave';
 
     this._stopCapture('page_leave');
@@ -369,13 +416,16 @@ export class PhysloopController {
 
   getState() {
     this._checkCap();
-    const nowMs = this._clock.now();
-    const leased = this._hasValidLease(nowMs);
+    const nowWall = this._clock.now();
+    const nowMono = this._monotonicNow();
+    const leased = this._hasValidLease(nowWall, nowMono);
     let status = 'idle';
     if (this._destroyed) {
       status = 'destroyed';
     } else if (this._capped) {
       status = 'capped';
+    } else if (!this._enabled) {
+      status = 'disabled';
     } else if (!this._active) {
       status = 'stopped';
     } else if (this._suspended) {
@@ -396,6 +446,7 @@ export class PhysloopController {
 
     return {
       status,
+      enabled: this._enabled,
       active: this._active,
       suspended: this._suspended,
       foreground: this._foreground,
@@ -425,9 +476,16 @@ export class PhysloopController {
 
   // ── Internal eligibility & cap checks ─────────────────────────
 
+  _monotonicNow() {
+    return typeof this._clock.monotonicNow === 'function'
+      ? this._clock.monotonicNow()
+      : this._clock.now();
+  }
+
   _canPoll() {
     if (
       this._destroyed ||
+      !this._enabled ||
       !this._active ||
       this._suspended ||
       !this._foreground ||
@@ -444,33 +502,39 @@ export class PhysloopController {
     return true;
   }
 
-  _hasValidLease(nowMs = this._clock.now()) {
-    if (!this._leased || this._leaseExpiresAt === null) {
+  _hasValidLease(nowWall = this._clock.now(), nowMono = this._monotonicNow()) {
+    if (!this._leased || this._leaseExpiresAt === null || this._leaseExpiresAtMono === null) {
       return false;
     }
-    if (nowMs >= this._leaseExpiresAt) {
+    if (nowMono >= this._leaseExpiresAtMono || nowWall >= this._leaseExpiresAt) {
+      return false;
+    }
+    if (
+      this._outageStartedAtMono !== null &&
+      nowMono - this._outageStartedAtMono >= this._maxOutageMs
+    ) {
       return false;
     }
     if (
       this._outageStartedAt !== null &&
-      nowMs - this._outageStartedAt >= this._maxOutageMs
+      nowWall - this._outageStartedAt >= this._maxOutageMs
     ) {
       return false;
     }
     return true;
   }
 
-  _shouldCapture(nowMs = this._clock.now()) {
+  _shouldCapture(nowWall = this._clock.now(), nowMono = this._monotonicNow()) {
     return (
       this._canPoll() &&
       !this._filmMicBusy &&
       !this._micPermissionDenied &&
-      this._hasValidLease(nowMs)
+      this._hasValidLease(nowWall, nowMono)
     );
   }
 
-  _canPostTelemetry(nowMs = this._clock.now()) {
-    return this._shouldCapture(nowMs) && this._captureState === 'capturing';
+  _canPostTelemetry(nowWall = this._clock.now(), nowMono = this._monotonicNow()) {
+    return this._shouldCapture(nowWall, nowMono) && this._captureState === 'capturing';
   }
 
   _checkCap() {
@@ -503,7 +567,9 @@ export class PhysloopController {
 
     this._leased = false;
     this._leaseExpiresAt = null;
+    this._leaseExpiresAtMono = null;
     this._outageStartedAt = null;
+    this._outageStartedAtMono = null;
     this._lastStopReason = 'session_cap';
 
     this._stopCapture('session_cap');
@@ -521,10 +587,31 @@ export class PhysloopController {
       this._reachCap();
       return;
     }
+    this._capTimerMonoDeadline = this._monotonicNow() + remaining;
     this._capTimer = this._clock.setTimeout(() => {
       this._capTimer = null;
+      this._capTimerMonoDeadline = null;
       this._checkCap();
     }, remaining);
+  }
+
+  _syncCapTimer() {
+    if (this._nightStartedAt === null || this._capped || !this._active || this._suspended) {
+      return;
+    }
+    const remainingWall = this._nightStartedAt + this._maxSessionMs - this._clock.now();
+    if (remainingWall <= 0) {
+      this._reachCap();
+      return;
+    }
+    if (this._capTimer === null || this._capTimerMonoDeadline === null) {
+      this._armCapTimer();
+      return;
+    }
+    const remainingMono = this._capTimerMonoDeadline - this._monotonicNow();
+    if (Math.abs(remainingMono - remainingWall) > 1_000) {
+      this._armCapTimer();
+    }
   }
 
   // ── Lease polling ─────────────────────────────────────────────
@@ -539,12 +626,12 @@ export class PhysloopController {
     }
   }
 
-  _scheduleNextPoll(lastPollStartMs) {
+  _scheduleNextPoll(lastPollStartMono) {
     this._clearPollTimer();
     if (!this._canPoll()) {
       return;
     }
-    const elapsed = this._clock.now() - lastPollStartMs;
+    const elapsed = Math.max(0, this._monotonicNow() - lastPollStartMono);
     const delay =
       elapsed >= this._pollIntervalMs
         ? Math.min(500, this._pollIntervalMs)
@@ -566,17 +653,19 @@ export class PhysloopController {
     if (this._checkCap()) {
       return;
     }
+    this._syncCapTimer();
 
     const creds = this._readCredentials();
     if (!creds) {
       this._revokeLease('missing_credentials');
-      this._scheduleNextPoll(this._clock.now());
+      this._scheduleNextPoll(this._monotonicNow());
       return;
     }
 
     const seq = ++this._pollSeq;
     const gen = this._sessionGen;
-    const requestStartMs = this._clock.now();
+    const requestStartWall = this._clock.now();
+    const requestStartMono = this._monotonicNow();
     this._pollInFlight = true;
     this._needsRelease = true;
 
@@ -601,10 +690,11 @@ export class PhysloopController {
       }
       if (this._outageStartedAt === null) {
         this._outageStartedAt = this._clock.now();
+        this._outageStartedAtMono = this._monotonicNow();
       }
       this._checkLeaseExpiry();
       if (gen === this._sessionGen && this._canPoll()) {
-        this._scheduleNextPoll(requestStartMs);
+        this._scheduleNextPoll(requestStartMono);
       }
     }, this._pollTimeoutMs);
 
@@ -640,10 +730,11 @@ export class PhysloopController {
         } else {
           if (this._outageStartedAt === null) {
             this._outageStartedAt = this._clock.now();
+            this._outageStartedAtMono = this._monotonicNow();
           }
           this._checkLeaseExpiry();
         }
-        this._scheduleNextPoll(requestStartMs);
+        this._scheduleNextPoll(requestStartMono);
         return;
       }
 
@@ -665,28 +756,32 @@ export class PhysloopController {
       this._pollInFlight = false;
       this._activePollAbort = null;
       this._outageStartedAt = null;
+      this._outageStartedAtMono = null;
 
-      const nowMs = this._clock.now();
+      const nowWall = this._clock.now();
+      const nowMono = this._monotonicNow();
       const granted =
         data !== null &&
         typeof data === 'object' &&
         data.listen === true &&
         data.owner === this._app;
 
-      const expiresAt = requestStartMs + this._effectiveLeaseMs;
+      const expiresAtWall = requestStartWall + this._effectiveLeaseMs;
+      const expiresAtMono = requestStartMono + this._effectiveLeaseMs;
 
       if (!granted) {
         const reason =
           data && data.listen === true ? 'owner_mismatch' : 'listen_denied';
         this._revokeLease(reason);
-      } else if (nowMs >= expiresAt) {
+      } else if (nowMono >= expiresAtMono || nowWall >= expiresAtWall) {
         // Stale response: elapsed longer than lease window.
         this._revokeLease('stale_response');
       } else {
         this._leased = true;
-        this._leaseExpiresAt = expiresAt;
+        this._leaseExpiresAt = expiresAtWall;
+        this._leaseExpiresAtMono = expiresAtMono;
         this._armLeaseTimer();
-        if (this._shouldCapture(nowMs)) {
+        if (this._shouldCapture(nowWall, nowMono)) {
           this._ensureCapturing();
         } else {
           // E.g. filmMicBusy === true: hold lease without capturing.
@@ -695,7 +790,7 @@ export class PhysloopController {
         this._emitState();
       }
 
-      this._scheduleNextPoll(requestStartMs);
+      this._scheduleNextPoll(requestStartMono);
     } catch (err) {
       this._clock.clearTimeout(timeoutId);
       if (timedOut || seq !== this._pollSeq || gen !== this._sessionGen) {
@@ -710,19 +805,22 @@ export class PhysloopController {
 
       if (this._outageStartedAt === null) {
         this._outageStartedAt = this._clock.now();
+        this._outageStartedAtMono = this._monotonicNow();
       }
       this._notifyError(err, { phase: 'poll' });
       this._checkLeaseExpiry();
-      this._scheduleNextPoll(requestStartMs);
+      this._scheduleNextPoll(requestStartMono);
     }
   }
 
   _armLeaseTimer() {
     this._clearLeaseTimer();
-    if (!this._leased || this._leaseExpiresAt === null) {
+    if (!this._leased || this._leaseExpiresAt === null || this._leaseExpiresAtMono === null) {
       return;
     }
-    const remaining = this._leaseExpiresAt - this._clock.now();
+    const remainingMono = this._leaseExpiresAtMono - this._monotonicNow();
+    const remainingWall = this._leaseExpiresAt - this._clock.now();
+    const remaining = Math.min(remainingMono, remainingWall);
     if (remaining <= 0) {
       this._revokeLease('lease_expired');
       return;
@@ -750,6 +848,7 @@ export class PhysloopController {
     const hadLease = this._leased;
     this._leased = false;
     this._leaseExpiresAt = null;
+    this._leaseExpiresAtMono = null;
     this._clearLeaseTimer();
     this._lastStopReason = reason;
 
@@ -909,6 +1008,7 @@ export class PhysloopController {
     if (this._checkCap()) {
       return;
     }
+    this._syncCapTimer();
     if (!this._hasValidLease()) {
       this._revokeLease('lease_expired');
       return;
@@ -1117,6 +1217,7 @@ export class PhysloopController {
       this._clock.clearTimeout(this._capTimer);
       this._capTimer = null;
     }
+    this._capTimerMonoDeadline = null;
   }
 
   _emitState() {

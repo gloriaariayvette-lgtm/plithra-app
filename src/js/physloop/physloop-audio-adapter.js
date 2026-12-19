@@ -56,6 +56,14 @@ function safeDisconnect(node) {
   }
 }
 
+export const DEFAULT_AUDIO_CONSTRAINTS = Object.freeze({
+  audio: Object.freeze({
+    echoCancellation: false,
+    noiseSuppression: false,
+    autoGainControl: false,
+  }),
+});
+
 export function createBrowserAudioAdapter(options = {}) {
   const workletUrl =
     options.workletUrl ??
@@ -63,7 +71,13 @@ export function createBrowserAudioAdapter(options = {}) {
       ? new URL('./physloop-worklet.js', import.meta.url).href
       : './physloop-worklet.js');
   const processorName = options.processorName ?? PROCESSOR_NAME;
-  const audioConstraints = options.audioConstraints ?? { audio: true };
+  const audioConstraints = options.audioConstraints ?? {
+    audio: {
+      echoCancellation: false,
+      noiseSuppression: false,
+      autoGainControl: false,
+    },
+  };
 
   const getUserMedia =
     options.getUserMedia ??

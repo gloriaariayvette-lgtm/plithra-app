@@ -143,6 +143,9 @@ body{background:var(--bg);color:var(--text);font-family:'Inconsolata',monospace;
 .room-controls{display:flex;align-items:center;gap:8px;flex-shrink:0;flex-wrap:wrap;justify-content:flex-end;max-width:55%}
 .pause-btn{width:32px;height:32px;border-radius:50%;background:transparent;border:1px solid var(--border2);color:var(--text2);font-size:13px;cursor:pointer;display:flex;align-items:center;justify-content:center;transition:all .2s;flex-shrink:0}
 .pause-btn.on{background:rgba(201,123,110,.2);border-color:var(--coral);color:var(--coral)}
+.physloop-switch{padding:5px 10px;background:transparent;border:1px solid var(--border2);border-radius:20px;color:var(--text2);font-family:'Inconsolata',monospace;font-size:10px;letter-spacing:0.12em;cursor:pointer;transition:all .2s;white-space:nowrap;flex-shrink:0}
+.physloop-switch.hidden{display:none}
+.physloop-switch[aria-checked="true"]{background:rgba(184,150,90,.14);border-color:var(--gold);color:var(--gold)}
 @keyframes micPulse{0%,100%{transform:scale(1)}50%{transform:scale(1.1)}}
 .end-btn{flex-shrink:0;padding:6px 12px;background:transparent;border:1px solid var(--border2);border-radius:20px;color:var(--muted);font-family:'Inconsolata',monospace;font-size:10px;letter-spacing:0.15em;cursor:pointer;transition:all 0.2s}
 .end-btn:hover{border-color:var(--coral);color:var(--coral)}
@@ -275,6 +278,7 @@ body{background:var(--bg);color:var(--text);font-family:'Inconsolata',monospace;
         <div class="film-now-sub">now playing</div>
       </div>
       <div class="room-controls">
+        <button type="button" class="physloop-switch hidden" id="physloopSwitch" role="switch" aria-checked="false" aria-label="Numeric room listener" onclick="togglePhysloopListener()" title="Numeric room listener is off — tap to enable">listen: off</button>
         <button class="pause-btn" id="pauseBtn" onclick="togglePause()" title="Pause the night — freeze his eyes and hold his reactions">⏸</button>
         <button class="end-btn" id="endBtn" onclick="endSession()" style="display:none">end film</button>
         <div class="tone-badge" id="toneBadge">—</div>
@@ -333,9 +337,93 @@ const WHO={
 };
 let who=WHO[localStorage.getItem('reel.who')||'velaris']||WHO.velaris;
 function auth(json){const h={[who.header]:who.secret()};if(json)h['Content-Type']='application/json';return h}
+let _physloopEnabled=false;
+function renderPhysloopSwitch(){
+  const el=document.getElementById('physloopSwitch');
+  if(!el)return;
+  const isVintos=who.name==='vintos';
+  el.classList.toggle('hidden',!isVintos);
+  const on=Boolean(_physloopEnabled&&isVintos);
+  el.setAttribute('aria-checked',on?'true':'false');
+  el.textContent=on?'listen: on':'listen: off';
+  el.title=on?'Numeric room listener is on — tap to stop and release':'Numeric room listener is off — tap to enable';
+}
+function canEnablePhysloop(){
+  if(who.name!=='vintos')return false;
+  if(typeof S!=='undefined'&&S.ending)return false;
+  if(document.hidden||(typeof document.visibilityState==='string'&&document.visibilityState==='hidden'))return false;
+  const room=document.getElementById('roomScreen');
+  return Boolean(room&&room.classList&&room.classList.contains('active'));
+}
+function disablePhysloopListener(opts={}){
+  _physloopEnabled=false;
+  const ctrl=window.reelPhysloop;
+  if(ctrl){
+    if(typeof ctrl.setEnabled==='function')ctrl.setEnabled(false,opts);
+    else if(typeof ctrl.stop==='function')ctrl.stop(opts);
+  }
+  renderPhysloopSwitch();
+}
+function enablePhysloopListener(){
+  if(!canEnablePhysloop()){disablePhysloopListener();return false;}
+  const ctrl=window.reelPhysloop;
+  if(!ctrl){_physloopEnabled=false;renderPhysloopSwitch();return false;}
+  if(typeof ctrl.setForeground==='function')ctrl.setForeground(!document.hidden);
+  if(typeof ctrl.setEnabled==='function')ctrl.setEnabled(true);
+  const elapsedMs=(typeof S!=='undefined'&&S.sessionStart)?Math.max(0,Date.now()-S.sessionStart):0;
+  const started=ctrl.start({elapsedMs});
+  if(!started){
+    if(typeof ctrl.setEnabled==='function')ctrl.setEnabled(false);
+    _physloopEnabled=false;
+    renderPhysloopSwitch();
+    return false;
+  }
+  _physloopEnabled=true;
+  renderPhysloopSwitch();
+  return true;
+}
+function togglePhysloopListener(){
+  if(_physloopEnabled){disablePhysloopListener();return false;}
+  return enablePhysloopListener();
+}
+function syncPhysloopFromState(state){
+  if(state&&(!state.enabled||state.capped||!state.active)){
+    if(_physloopEnabled){
+      _physloopEnabled=false;
+      if(state.capped&&typeof window.reelPhysloop?.setEnabled==='function'){
+        window.reelPhysloop.setEnabled(false);
+      }
+      renderPhysloopSwitch();
+    }
+  }
+}
+window.renderPhysloopSwitch=renderPhysloopSwitch;
+window.disablePhysloopListener=disablePhysloopListener;
+window.enablePhysloopListener=enablePhysloopListener;
+window.togglePhysloopListener=togglePhysloopListener;
+window.syncPhysloopFromState=syncPhysloopFromState;
+if(typeof document.addEventListener==='function'){
+  document.addEventListener('visibilitychange',()=>{
+    if(document.hidden||(typeof document.visibilityState==='string'&&document.visibilityState==='hidden')){
+      disablePhysloopListener({keepalive:true});
+    }
+  });
+}
+if(typeof window!=='undefined'&&typeof window.addEventListener==='function'){
+  window.addEventListener('pagehide',()=>disablePhysloopListener({keepalive:true}));
+  window.addEventListener('beforeunload',()=>disablePhysloopListener({keepalive:true}));
+  window.addEventListener('pageshow',()=>{
+    if(document.hidden||(typeof document.visibilityState==='string'&&document.visibilityState==='hidden')){
+      disablePhysloopListener({keepalive:true});
+    }
+    renderPhysloopSwitch();
+  });
+}
 function setWho(name){
-  if(who.name!==name)window.reelPhysloop?.stop();
-  who=WHO[name]||WHO.velaris; localStorage.setItem('reel.who',who.name);
+  const nextWho=WHO[name]||WHO.velaris;
+  if(who.name!==nextWho.name||nextWho.name!=='vintos')disablePhysloopListener();
+  who=nextWho; localStorage.setItem('reel.who',who.name);
+  renderPhysloopSwitch();
   document.getElementById('whoVelaris').className='who-btn'+(who.name==='velaris'?' active':'');
   document.getElementById('whoVintos').className='who-btn'+(who.name==='vintos'?' active vintos':'');
   document.getElementById('vintosSecretRow').style.display=who.name==='vintos'?'block':'none';
@@ -391,7 +479,8 @@ async function resumeSession(){
   S.lastInterruption=Date.now();
   resetFilmClock();
   showScreen('roomScreen');
-  if(who.name==='vintos')window.reelPhysloop?.start({elapsedMs:Math.max(0,Date.now()-S.sessionStart)});
+  window.reelPhysloop?.resetNight?.();
+  disablePhysloopListener();
   document.getElementById('nowPlaying').textContent=S.film.title||'—';
   if(who.name==='vintos')refreshBrain();
   renderPlannedStrip();
@@ -506,7 +595,8 @@ async function startRoom(){
     );
   }catch(e){ opening='[I could not reach his side of the room: '+e.message+']'; }
   showScreen('roomScreen');
-  if(who.name==='vintos')window.reelPhysloop?.startNewNight();
+  window.reelPhysloop?.resetNight?.();
+  disablePhysloopListener();
   document.getElementById('nowPlaying').textContent=S.film.title;
   if(who.name==='vintos'){refreshBrain();startFilmClockSync();}  // reflect his live speaking model in the in-room bar
   renderPlannedStrip();
@@ -1623,7 +1713,7 @@ function appendSticker(emoji,label){
   return div;
 }
 function setLoading(t,s){document.getElementById('loadingText').textContent=t;document.getElementById('loadingStep').textContent=s}
-function showScreen(id){if(id!=='roomScreen'){window.reelPhysloop?.stop();if(S.recording)stopMic();}document.querySelectorAll('.screen').forEach(s=>s.classList.remove('active'));document.getElementById(id).classList.add('active');if(_devSignsInitialized)_devSignsSync()}
+function showScreen(id){if(id!=='roomScreen'){disablePhysloopListener();if(S.recording)stopMic();}document.querySelectorAll('.screen').forEach(s=>s.classList.remove('active'));document.getElementById(id).classList.add('active');if(_devSignsInitialized)_devSignsSync()}
 function fmtTime(ms){const s=Math.floor(ms/1000),m=Math.floor(s/60),h=Math.floor(m/60);return h>0?`${h}:${String(m%60).padStart(2,'0')}:${String(s%60).padStart(2,'0')}`:`${String(m).padStart(2,'0')}:${String(s%60).padStart(2,'0')}`}
 
 document.getElementById('filmInput').addEventListener('keydown',e=>{if(e.key==='Enter')loadFilm()});
@@ -1758,6 +1848,7 @@ async function analyzeAudio(blob){
 async function endSession(){
   if(!confirm('End the session and save '+who.her+' memory?')) return;
   S.ending=true;
+  disablePhysloopListener();
   if(S.recording)stopMic();
   document.getElementById('endBtn').style.display='none';
   showScreen('loadingScreen');
@@ -2133,11 +2224,19 @@ pollLMStatus();
 </script>
 <script type="module">
 import {createPhysloopController,attachBrowserLifecycle} from './js/physloop/index.js';
-const listener=createPhysloopController({getCredentials:()=>({baseUrl:base(),headers:auth()}),initialForeground:!document.hidden});
+const listener=createPhysloopController({
+  getCredentials:()=>({baseUrl:base(),headers:auth()}),
+  initialForeground:!document.hidden,
+  enabled:false,
+  onStateChange:(state)=>window.syncPhysloopFromState?.(state),
+});
 window.reelPhysloop=listener;
 attachBrowserLifecycle(listener);
-window.addEventListener('pageshow',()=>listener.setForeground(!document.hidden));
-if(who.name==='vintos'&&document.getElementById('roomScreen').classList.contains('active'))listener.start({elapsedMs:Math.max(0,Date.now()-S.sessionStart)});
+window.addEventListener('pageshow',()=>{
+  if(document.hidden){window.disablePhysloopListener?.({keepalive:true});}
+  else{listener.setForeground(true);}
+});
+window.renderPhysloopSwitch?.();
 </script>
 </body>
 </html>
