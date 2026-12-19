@@ -157,6 +157,36 @@ body{background:var(--bg);color:var(--text);font-family:'Inconsolata',monospace;
 .lm-status.idle{background:#7ab07a;box-shadow:0 0 6px rgba(122,176,122,0.5)}
 .lm-status.busy{background:#b0946a;box-shadow:0 0 6px rgba(176,148,106,0.5)}
 .lm-status.error{background:#c97b6e;box-shadow:0 0 6px rgba(201,123,110,0.4)}
+
+/* READ-ONLY CONNECTION & DEVICE SIGNS */
+.dev-signs{display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:nowrap;flex-shrink:0;user-select:none;-webkit-user-select:none;line-height:1}
+.dev-signs.hidden{display:none}
+.dev-signs-room{padding:5px 10px;background:var(--surface);border:1px solid var(--border);border-radius:10px}
+.dev-signs-sep{width:1px;height:10px;background:var(--border2);flex-shrink:0}
+.dev-sign{display:inline-flex;align-items:center;justify-content:center;width:15px;height:15px;color:var(--text2);opacity:0.24;transition:opacity 0.35s ease,color 0.35s ease,filter 0.35s ease;flex-shrink:0}
+.dev-sign svg{width:13px;height:13px;display:block}
+.dev-sign[data-state="dim"],
+.dev-sign[data-state="disconnected"]{color:var(--text2);opacity:0.18}
+.dev-sign[data-state="unknown"]{color:var(--text2);opacity:0.42;outline:1px dotted var(--text2);outline-offset:1px;border-radius:50%}
+.dev-sign[data-state="lit"],
+.dev-sign[data-state="connected"],
+.dev-sign[data-state="held"]{color:var(--gold);opacity:0.86;filter:drop-shadow(0 0 3px rgba(184,150,90,0.35))}
+.dev-sign[data-state="felt"]{color:var(--gold);opacity:0.55}
+.dev-sign[data-state="playing"]{color:#e68c5e;opacity:1;filter:drop-shadow(0 0 5px rgba(201,107,60,0.55));animation:devSignPulse 2.2s ease-in-out infinite}
+.dev-sign[data-state="trouble"]{color:var(--coral);opacity:0.92;filter:drop-shadow(0 0 4px rgba(201,123,110,0.45));animation:devSignFlicker 1.6s ease-in-out infinite}
+@keyframes devSignPulse{0%,100%{opacity:0.68;transform:scale(0.96)}50%{opacity:1;transform:scale(1.1)}}
+@keyframes devSignFlicker{0%,100%{opacity:0.92}24%{opacity:0.42}38%{opacity:0.86}56%{opacity:0.34}74%{opacity:0.88}}
+@media (max-width:360px){
+  .dev-signs{gap:6px}
+  .dev-sign{width:14px;height:14px}
+  .dev-sign svg{width:12px;height:12px}
+}
+@media (prefers-reduced-motion:reduce){
+  .dev-sign,
+  .dev-sign[data-state="playing"],
+  .dev-sign[data-state="trouble"]{animation:none;transition:none}
+  .dev-sign[data-state="trouble"]{opacity:0.78;border-bottom:1px dotted var(--coral)}
+}
 </style>
 </head>
 <body>
@@ -258,6 +288,7 @@ body{background:var(--bg);color:var(--text);font-family:'Inconsolata',monospace;
       <button class="ft-btn" id="filmPauseBtn" onclick="filmPause()" title="Report movie paused" aria-label="Report movie paused">⏸</button>
       <button class="ft-btn" id="filmSeekBtn" onclick="filmSeek()" title="Report movie seek" aria-label="Report movie seek">seek</button>
     </div>
+    <div class="dev-signs dev-signs-room hidden" id="roomDeviceSigns" role="group" aria-label="Connection and device signs"></div>
   </div>
   <div class="planned-strip" id="plannedStrip">
     <span class="p-label-s">planned</span>
@@ -307,9 +338,11 @@ function setWho(name){
   document.getElementById('whoVelaris').className='who-btn'+(who.name==='velaris'?' active':'');
   document.getElementById('whoVintos').className='who-btn'+(who.name==='vintos'?' active vintos':'');
   document.getElementById('vintosSecretRow').style.display=who.name==='vintos'?'block':'none';
-  // The speaking-model bar and movie transport live inside the room; only vintos has them.
+  // The speaking-model bar, movie transport, and connection signs live inside the room; only vintos has them.
   document.getElementById('modelDrawer').classList.toggle('hidden',who.name!=='vintos');
   const ft=document.getElementById('filmTransport'); if(ft)ft.classList.toggle('hidden',who.name!=='vintos');
+  const ds=document.getElementById('roomDeviceSigns'); if(ds)ds.classList.toggle('hidden',who.name!=='vintos');
+  if(_devSignsInitialized)_devSignsSync();
   const u=document.getElementById('aegisUrl'); u.value=u.value.replace(/:\d+\s*$/,':'+who.port);
   document.getElementById('reelSub').textContent=who.sub;
   document.querySelector('.summary-memory-label').textContent=who.memLabel;
@@ -1587,7 +1620,7 @@ function appendSticker(emoji,label){
   return div;
 }
 function setLoading(t,s){document.getElementById('loadingText').textContent=t;document.getElementById('loadingStep').textContent=s}
-function showScreen(id){document.querySelectorAll('.screen').forEach(s=>s.classList.remove('active'));document.getElementById(id).classList.add('active')}
+function showScreen(id){document.querySelectorAll('.screen').forEach(s=>s.classList.remove('active'));document.getElementById(id).classList.add('active');if(_devSignsInitialized)_devSignsSync()}
 function fmtTime(ms){const s=Math.floor(ms/1000),m=Math.floor(s/60),h=Math.floor(m/60);return h>0?`${h}:${String(m%60).padStart(2,'0')}:${String(s%60).padStart(2,'0')}`:`${String(m).padStart(2,'0')}:${String(s%60).padStart(2,'0')}`}
 
 document.getElementById('filmInput').addEventListener('keydown',e=>{if(e.key==='Enter')loadFilm()});
@@ -1750,6 +1783,323 @@ async function endSession(){
   }
 }
 
+
+// ── READ-ONLY CONNECTION & LAST-KNOWN DEVICE SIGNS ──────────────────────────
+const _DEV_SIGNS_POLL_MS = 12000;
+const _DEV_SIGNS_TIMEOUT_MS = 8000;
+const _DEV_SIGNS_FELT_MAX_AGE_S = 180;
+const _DEV_SIGNS_CONNECTED_MAX_AGE_S = 40;
+const _DEV_SIGN_ROW_IDS = ['roomDeviceSigns'];
+const _DEV_SIGN_DEVICE_ALIASES = {
+  mission: 'mission',
+  fizz: 'fizz',
+  ridge: 'ridge',
+  hips: 'hips',
+  thruster: 'hips',
+  ferri: 'ferri',
+  shirt: 'shirt'
+};
+const _DEV_SIGN_DEFS = [
+  { key: 'bridge', kind: 'signal', label: 'Bridge', svg: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 11.5h13M3 11.5V6.5M13 11.5V6.5M3 11.5a5 5 0 0 1 10 0M1.5 6.5h13" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>' },
+  { key: 'watch', kind: 'signal', label: 'Watch', svg: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13.4C8 13.4 2.5 9.8 2.5 5.9a3 3 0 0 1 5.5-1.6 3 3 0 0 1 5.5 1.6c0 3.9-5.5 7.5-5.5 7.5Z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/></svg>' },
+  { key: 'mic', kind: 'signal', label: 'Microphone', svg: '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="6" y="2.2" width="4" height="6.6" rx="2" fill="none" stroke="currentColor" stroke-width="1.35"/><path d="M4.2 7.5a3.8 3.8 0 0 0 7.6 0M8 11.3v2.5M6 13.8h4" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/></svg>' },
+  { key: 'mission', kind: 'device', label: 'Mission', svg: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2c2.2 0 3.4 1.8 3.4 4.1 0 2.6-1.4 5.2-3.4 7.5-2-2.3-3.4-4.9-3.4-7.5 0-2.3 1.2-4.1 3.4-4.1Z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/><circle cx="8" cy="6.2" r="1.1" fill="currentColor"/></svg>' },
+  { key: 'fizz', kind: 'device', label: 'Fizz', svg: '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="5.4" cy="10.8" r="2.1" fill="none" stroke="currentColor" stroke-width="1.3"/><circle cx="10.6" cy="7.6" r="2.4" fill="none" stroke="currentColor" stroke-width="1.3"/><circle cx="6.5" cy="4.4" r="1.4" fill="none" stroke="currentColor" stroke-width="1.25"/></svg>' },
+  { key: 'ridge', kind: 'device', label: 'Ridge', svg: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.8 11.6L5.5 5.4l3 4.4 2.2-3.2 3.5 5" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>' },
+  { key: 'hips', kind: 'hips', label: 'Thruster / Hips', svg: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5 5.6L8 2.6l3 3M5 10.4L8 13.4l3-3M3.5 8h9" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>' },
+  { key: 'ferri', kind: 'device', label: 'Ferri', svg: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.2 8.2c0-2.8 1.9-5 4.2-5 2 0 3.4 1.3 3.4 3.2 0 2.7-1.9 6.4-4.6 6.4-1.8 0-3-1.6-3-4.6Z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/><circle cx="8.3" cy="6.3" r="1" fill="currentColor"/></svg>' },
+  { key: 'shirt', kind: 'device', label: 'Shirt', svg: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.6 3.2L3 4.8l1.2 2.4 1.3-.7V13h5V6.5l1.3.7L13 4.8l-2.6-1.6a2.6 2.6 0 0 1-4.8 0Z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>' }
+];
+
+let _devSignsTimer = null;
+let _devSignsTimeoutTimer = null;
+let _devSignsController = null;
+let _devSignsInFlight = false;
+let _devSignsActive = false;
+let _devSignsResumePending = false;
+let _devSignsGen = 0;
+let _devSignsLastState = null;
+const _devSignsNodeMaps = new WeakMap();
+
+function _devIsPlainObj(v) {
+  return !!v && typeof v === 'object' && !Array.isArray(v);
+}
+
+function _devIsFreshAge(age, maxS) {
+  return typeof age === 'number' && Number.isFinite(age) && age >= 0 && age <= maxS;
+}
+
+function _devSignalState(obj, key, maxS) {
+  if (!_devIsPlainObj(obj) || typeof obj[key] !== 'boolean') return 'unknown';
+  if (!obj[key]) return 'dim';
+  return _devIsFreshAge(obj.ago_s, maxS) && obj.ago_s < maxS ? 'lit' : 'unknown';
+}
+
+function _devSignsUnknownState() {
+  const out = {};
+  for (const def of _DEV_SIGN_DEFS) out[def.key] = 'unknown';
+  return out;
+}
+
+function _devSignLabel(def, state) {
+  if (def.key === 'bridge') {
+    if (state === 'lit') return 'Bridge: up';
+    if (state === 'dim') return 'Bridge: down';
+    return 'Bridge: unknown';
+  }
+  if (def.key === 'watch' || def.key === 'mic') {
+    if (state === 'lit') return def.label + ': arriving';
+    if (state === 'dim') return def.label + ': not arriving';
+    return def.label + ': unknown';
+  }
+  if (def.key === 'hips') {
+    if (state === 'trouble') return 'Thruster / Hips: trouble';
+    if (state === 'playing') return 'Thruster / Hips: playing';
+    if (state === 'held') return 'Thruster / Hips: held';
+    if (state === 'connected') return 'Thruster / Hips: connected';
+    if (state === 'felt') return 'Thruster / Hips: last known to him';
+    if (state === 'dim') return 'Thruster / Hips: not held';
+    return 'Thruster / Hips: unknown';
+  }
+  if (state === 'playing') return def.label + ': playing (last known to him)';
+  if (state === 'connected') return def.label + ': connected';
+  if (state === 'disconnected') return def.label + ': disconnected';
+  if (state === 'felt') return def.label + ': last known to him';
+  if (state === 'dim') return def.label + ': not last known to him';
+  return def.label + ': unknown';
+}
+
+function _devSignsNormalize(data) {
+  if (!_devIsPlainObj(data)) return null;
+  if (data.error || data.ok === false || data.success === false) return null;
+  const recognized = ['felt', 'felt_ago_s', 'playing', 'hips', 'bridge', 'watch', 'mic', 'connected'];
+  if (!recognized.some(k => Object.prototype.hasOwnProperty.call(data, k))) return null;
+
+  const out = _devSignsUnknownState();
+
+  out.bridge = _devSignalState(data.bridge, 'up', 15);
+  out.watch = _devSignalState(data.watch, 'arriving', 180);
+  out.mic = _devSignalState(data.mic, 'arriving', 15);
+
+  const feltFresh = Array.isArray(data.felt) && _devIsFreshAge(data.felt_ago_s, _DEV_SIGNS_FELT_MAX_AGE_S);
+  const feltSet = new Set();
+  if (feltFresh) {
+    for (const item of data.felt) {
+      if (typeof item !== 'string') continue;
+      const key = _DEV_SIGN_DEVICE_ALIASES[item.trim().toLowerCase()];
+      if (key) feltSet.add(key);
+    }
+  }
+
+  const playingSet = new Set();
+  if (_devIsPlainObj(data.playing)) {
+    for (const entry of Object.entries(data.playing)) {
+      const key = _DEV_SIGN_DEVICE_ALIASES[String(entry[0]).trim().toLowerCase()];
+      const val = entry[1];
+      if (key && _devIsPlainObj(val) && typeof val.pattern === 'string' &&
+          val.pattern !== 'still' && Number.isFinite(val.intensity) && val.intensity > 0) playingSet.add(key);
+    }
+  }
+
+  const hasConnected = Object.prototype.hasOwnProperty.call(data, 'connected');
+  const connectedFresh = _devIsPlainObj(data.connected) &&
+    _devIsFreshAge(data.connected_ago_s, _DEV_SIGNS_CONNECTED_MAX_AGE_S);
+  const hipsObj = _devIsPlainObj(data.hips) ? data.hips : null;
+  const hipsTrouble = !!(hipsObj && hipsObj.trouble === true);
+  const hipsHeldValid = !!(hipsObj && typeof hipsObj.held === 'boolean');
+  const hipsHeld = !!(hipsHeldValid && hipsObj.held === true);
+
+  if (hipsTrouble) out.hips = 'trouble';
+  else if (hipsHeld && playingSet.has('hips')) out.hips = 'playing';
+  else if (hipsHeld) out.hips = 'held';
+  else if (hipsHeldValid && hipsObj.held === false) out.hips = 'dim';
+  else if (hasConnected) {
+    const status = connectedFresh ? data.connected.thruster : null;
+    out.hips = status === true ? 'connected' : status === false ? 'dim' : 'unknown';
+  }
+  else if (feltFresh && feltSet.has('hips')) out.hips = 'felt';
+  else if (feltFresh) out.hips = 'dim';
+  else out.hips = 'unknown';
+
+  for (const key of ['mission', 'fizz', 'ridge', 'ferri', 'shirt']) {
+    // The shirt has no hub-connection receipt in this contract. Retain
+    // the softer last-known / commanded sign for it and for older servers.
+    if (hasConnected && key !== 'shirt') {
+      const status = connectedFresh ? data.connected[key] : null;
+      out[key] = status === true ? (playingSet.has(key) ? 'playing' : 'connected')
+        : status === false ? 'disconnected' : 'unknown';
+    }
+    else if (playingSet.has(key)) out[key] = 'playing';
+    else if (feltFresh && feltSet.has(key)) out[key] = 'felt';
+    else if (feltFresh) out[key] = 'dim';
+    else out[key] = 'unknown';
+  }
+
+  return out;
+}
+
+function _devSignsMountRow(row) {
+  if (!row) return null;
+  let map = _devSignsNodeMaps.get(row);
+  if (map) return map;
+  map = {};
+  row.innerHTML = '';
+  for (let i = 0; i < _DEV_SIGN_DEFS.length; i++) {
+    if (i === 3) {
+      const sep = document.createElement('span');
+      sep.className = 'dev-signs-sep';
+      sep.setAttribute('aria-hidden', 'true');
+      row.appendChild(sep);
+    }
+    const def = _DEV_SIGN_DEFS[i];
+    const el = document.createElement('span');
+    el.className = 'dev-sign';
+    el.setAttribute('data-sign', def.key);
+    el.setAttribute('data-state', 'unknown');
+    el.setAttribute('role', 'img');
+    const lbl = _devSignLabel(def, 'unknown');
+    el.setAttribute('aria-label', lbl);
+    el.setAttribute('title', lbl);
+    el.innerHTML = def.svg;
+    row.appendChild(el);
+    map[def.key] = el;
+  }
+  _devSignsNodeMaps.set(row, map);
+  return map;
+}
+
+function _devSignsRenderState(state) {
+  const next = state || _devSignsUnknownState();
+  _devSignsLastState = next;
+  for (const rowId of _DEV_SIGN_ROW_IDS) {
+    const row = document.getElementById(rowId);
+    const map = _devSignsMountRow(row);
+    if (!map) continue;
+    for (const def of _DEV_SIGN_DEFS) {
+      const el = map[def.key];
+      if (!el) continue;
+      const st = next[def.key] || 'unknown';
+      const lbl = _devSignLabel(def, st);
+      el.setAttribute('data-state', st);
+      el.setAttribute('aria-label', lbl);
+      el.setAttribute('title', lbl);
+    }
+  }
+}
+
+function _devSignsRoomIsActive() {
+  const room = document.getElementById('roomScreen');
+  return !!(room && room.classList && room.classList.contains('active'));
+}
+
+function _devSignsShouldPoll() {
+  if (typeof who === 'undefined' || !who || who.name !== 'vintos') return false;
+  if (document.hidden) return false;
+  if (typeof document.visibilityState === 'string' && document.visibilityState === 'hidden') return false;
+  return _devSignsRoomIsActive();
+}
+
+function _devSignsStop() {
+  _devSignsActive = false;
+  _devSignsResumePending = false;
+  _devSignsGen++;
+  if (_devSignsTimer) { clearInterval(_devSignsTimer); _devSignsTimer = null; }
+  if (_devSignsTimeoutTimer) { clearTimeout(_devSignsTimeoutTimer); _devSignsTimeoutTimer = null; }
+  if (_devSignsController) {
+    const ctrl = _devSignsController;
+    _devSignsController = null;
+    try { ctrl.abort(); } catch (_) {}
+  }
+  _devSignsRenderState(_devSignsUnknownState());
+}
+
+async function _devSignsPoll() {
+  if (!_devSignsShouldPoll()) { _devSignsStop(); return; }
+  if (_devSignsInFlight) return;
+  const apiBase = typeof base === 'function' ? base().replace(/\/+$/, '') : '';
+  if (typeof fetch !== 'function' || !apiBase) {
+    _devSignsRenderState(_devSignsUnknownState());
+    return;
+  }
+
+  _devSignsInFlight = true;
+  const gen = _devSignsGen;
+  const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+  _devSignsController = ctrl;
+  const timeoutId = setTimeout(function() {
+    if (ctrl) { try { ctrl.abort(); } catch (_) {} }
+  }, _DEV_SIGNS_TIMEOUT_MS);
+  _devSignsTimeoutTimer = timeoutId;
+
+  try {
+    const headers = typeof auth === 'function' ? auth() : {};
+    const init = { method: 'GET', cache: 'no-store', headers: headers };
+    if (ctrl) init.signal = ctrl.signal;
+    const res = await fetch(apiBase + '/api/devices/felt', init);
+    if (gen !== _devSignsGen || !_devSignsShouldPoll()) return;
+    if (!res || !res.ok) throw new Error('device signs status');
+    const data = await res.json();
+    if (gen !== _devSignsGen || !_devSignsShouldPoll()) return;
+    const normalized = _devSignsNormalize(data);
+    if (!normalized) {
+      _devSignsRenderState(_devSignsUnknownState());
+      return;
+    }
+    _devSignsRenderState(normalized);
+  } catch (_) {
+    if (gen !== _devSignsGen || !_devSignsShouldPoll()) return;
+    _devSignsRenderState(_devSignsUnknownState());
+  } finally {
+    clearTimeout(timeoutId);
+    if (_devSignsTimeoutTimer === timeoutId) _devSignsTimeoutTimer = null;
+    if (_devSignsController === ctrl) _devSignsController = null;
+    _devSignsInFlight = false;
+    if (_devSignsResumePending && _devSignsActive && _devSignsShouldPoll()) {
+      _devSignsResumePending = false;
+      _devSignsPoll();
+    }
+  }
+}
+
+function _devSignsSync() {
+  if (!_devSignsShouldPoll()) {
+    _devSignsStop();
+    return;
+  }
+  if (_devSignsActive) {
+    _devSignsRenderState(_devSignsLastState || _devSignsUnknownState());
+    return;
+  }
+  _devSignsActive = true;
+  if (!_devSignsTimer) {
+    _devSignsTimer = setInterval(_devSignsPoll, _DEV_SIGNS_POLL_MS);
+  }
+  if (_devSignsInFlight) {
+    _devSignsResumePending = true;
+  } else {
+    _devSignsPoll();
+  }
+}
+
+var _devSignsInitialized = false;
+function _devSignsInit() {
+  if (_devSignsInitialized) return;
+  _devSignsInitialized = true;
+  _devSignsRenderState(_devSignsUnknownState());
+  if (typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', _devSignsSync);
+  }
+  if (typeof window !== 'undefined' && window.addEventListener) {
+    window.addEventListener('pagehide', _devSignsStop);
+    window.addEventListener('pageshow', _devSignsSync);
+  }
+  _devSignsSync();
+}
+if (document.readyState === 'loading' && typeof document.addEventListener === 'function') {
+  document.addEventListener('DOMContentLoaded', _devSignsInit);
+} else {
+  _devSignsInit();
+}
 
 // ── LM STATUS ────────────────────────────────────────────────────
 async function pollLMStatus(){

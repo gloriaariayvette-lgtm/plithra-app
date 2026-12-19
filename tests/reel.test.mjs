@@ -262,6 +262,7 @@ function createReelEnv({ storage, fetchHandler, startNowMs = 1_700_000_000_000, 
   reg('button', 'filmPlayBtn', 'ft-btn');
   reg('button', 'filmPauseBtn', 'ft-btn');
   reg('button', 'filmSeekBtn', 'ft-btn');
+  reg('div', 'roomDeviceSigns', 'dev-signs dev-signs-room hidden');
   reg('div', 'plannedStrip', 'planned-strip');
   reg('div', 'chatLog', 'chat-log');
   reg('div', 'screenshotPanel', 'screenshot-panel');
@@ -276,15 +277,39 @@ function createReelEnv({ storage, fetchHandler, startNowMs = 1_700_000_000_000, 
   reg('div', 'sumMemory');
   reg('div', 'summaryMemoryLabel', 'summary-memory-label');
 
+  const docListeners = {};
   const document = {
     activeElement: null,
+    hidden: false,
+    visibilityState: 'visible',
+    readyState: 'complete',
     getElementById(id) { return elements.get(id) || null; },
     createElement(tag) { return new MockElement(tag); },
     querySelector(sel) { return root.querySelector(sel); },
-    querySelectorAll(sel) { return root.querySelectorAll(sel); }
+    querySelectorAll(sel) { return root.querySelectorAll(sel); },
+    addEventListener(type, fn) {
+      if (!docListeners[type]) docListeners[type] = [];
+      docListeners[type].push(fn);
+    },
+    dispatchEvent(type, ev = {}) {
+      for (const fn of (docListeners[type] || [])) fn(ev);
+    }
+  };
+
+  const winListeners = {};
+  const windowObj = {
+    location: { href: '' },
+    addEventListener(type, fn) {
+      if (!winListeners[type]) winListeners[type] = [];
+      winListeners[type].push(fn);
+    },
+    dispatchEvent(type, ev = {}) {
+      for (const fn of (winListeners[type] || [])) fn(ev);
+    }
   };
 
   const intervals = [];
+  const timeouts = [];
   let nextTimerId = 1;
   const setIntervalMock = (fn, ms) => {
     const id = nextTimerId++;
@@ -293,6 +318,15 @@ function createReelEnv({ storage, fetchHandler, startNowMs = 1_700_000_000_000, 
   };
   const clearIntervalMock = (id) => {
     const entry = intervals.find(i => i.id === id);
+    if (entry) entry.cleared = true;
+  };
+  const setTimeoutMock = (fn, ms) => {
+    const id = nextTimerId++;
+    timeouts.push({ id, fn, ms, cleared: false });
+    return id;
+  };
+  const clearTimeoutMock = (id) => {
+    const entry = timeouts.find(t => t.id === id);
     if (entry) entry.cleared = true;
   };
 
@@ -332,6 +366,7 @@ function createReelEnv({ storage, fetchHandler, startNowMs = 1_700_000_000_000, 
     Object,
     Set,
     Map,
+    WeakMap,
     RegExp,
     Error,
     Promise,
@@ -340,6 +375,7 @@ function createReelEnv({ storage, fetchHandler, startNowMs = 1_700_000_000_000, 
     TextEncoder,
     encodeURIComponent,
     decodeURIComponent,
+    AbortController,
     AbortSignal: { timeout: () => undefined },
     URL: {
       createObjectURL: () => 'blob:mock-frame',
@@ -349,18 +385,20 @@ function createReelEnv({ storage, fetchHandler, startNowMs = 1_700_000_000_000, 
     FileReader: MockFileReader,
     localStorage,
     document,
-    window: { location: { href: '' } },
+    window: windowObj,
     navigator: {},
     confirm: () => confirmVal,
     setInterval: setIntervalMock,
     clearInterval: clearIntervalMock,
-    setTimeout: (fn) => nextTimerId++,
-    clearTimeout: () => {},
+    setTimeout: setTimeoutMock,
+    clearTimeout: clearTimeoutMock,
     fetch: async (url, init = {}) => {
       const rec = {
         url: String(url),
         method: (init.method || 'GET').toUpperCase(),
         headers: { ...(init.headers || {}) },
+        cache: init.cache,
+        signal: init.signal || null,
         body: init.body !== undefined ? init.body : null
       };
       fetchCalls.push(rec);
@@ -372,6 +410,7 @@ function createReelEnv({ storage, fetchHandler, startNowMs = 1_700_000_000_000, 
       if (rec.url.includes('/api/avatar/brain')) return makeJsonResponse({ mode: 'claude' });
       if (rec.url.includes('/api/game/reelroom/resume')) return makeJsonResponse({ resumable: false });
       if (rec.url.includes('/api/game/reelroom/sessions')) return makeJsonResponse({ ok: true });
+      if (rec.url.includes('/api/devices/felt')) return makeJsonResponse({});
       if (rec.url.includes('/api/avatar/speak')) {
         const parsed = JSON.parse(rec.body || '{}');
         return makeJsonResponse({ audio_url: `data:audio/wav;base64,${Buffer.from(parsed.text || '').toString('base64')}` });
@@ -384,15 +423,17 @@ function createReelEnv({ storage, fetchHandler, startNowMs = 1_700_000_000_000, 
 
   vm.createContext(sandbox);
   vm.runInContext(REEL_SCRIPT, sandbox, { filename: 'reel.html' });
-  vm.runInContext('this.S = S;', sandbox);
+  vm.runInContext('this.S = S; this._DEV_SIGN_DEFS = _DEV_SIGN_DEFS;', sandbox);
 
   return {
     ctx: sandbox,
     document,
+    window: windowObj,
     localStorage,
     fetchCalls,
     audioPlays,
     intervals,
+    timeouts,
     setNow(ms) { nowMs = ms; },
     advanceMs(delta) { nowMs += delta; },
     setConfirm(val) { confirmVal = val; },
@@ -416,6 +457,28 @@ function getClockCalls(fetchCalls) {
 
 function getObserveCalls(fetchCalls) {
   return fetchCalls.filter(c => c.url.includes('/api/game/reelroom/observe'));
+}
+
+function getDeviceSignCalls(fetchCalls) {
+  return fetchCalls.filter(c => c.url.includes('/api/devices/felt'));
+}
+
+function readSignElements(env) {
+  const row = env.document.getElementById('roomDeviceSigns');
+  const map = {};
+  for (const child of row.children) {
+    const key = child.getAttribute('data-sign');
+    if (key) {
+      map[key] = {
+        state: child.getAttribute('data-state'),
+        label: child.getAttribute('aria-label'),
+        title: child.getAttribute('title'),
+        role: child.getAttribute('role'),
+        innerHTML: child.innerHTML
+      };
+    }
+  }
+  return map;
 }
 
 function flushMicrotasks() {
@@ -1249,4 +1312,492 @@ test('DB review: repeated planner IDs retain all acts', async()=>{
   assert.equal(a.length,3);
   assert.equal(new Set(a.map(x=>x.id)).size,3);
   assert.equal(JSON.stringify(a.map(x=>[x.minute,!!x.fired])),JSON.stringify([[5,true],[50,false],[70,false]]));
+});
+
+// ── READ-ONLY CONNECTION & DEVICE SIGNS TESTS ───────────────────────────────
+
+test('Device signs HTML, CSS reduced motion, ReelRoom colors, accessible markup, no stored values, no mic numeric sender', () => {
+  const headerMatch = REEL_HTML.match(/<div class="room-header">([\s\S]*?)<div class="planned-strip"/);
+  assert.ok(headerMatch, 'room-header exists');
+  const headerHtml = headerMatch[1];
+  assert.ok(headerHtml.includes('id="roomDeviceSigns"'), 'device signs row lives inside room header');
+  assert.ok(headerHtml.includes('class="dev-signs dev-signs-room hidden"'), 'device signs row starts hidden with dev-signs classes');
+  assert.ok(headerHtml.includes('aria-label="Connection and device signs"'), 'device signs container has accessible label');
+
+  // CSS rules: reduced motion & ReelRoom palette tokens
+  assert.match(REEL_HTML, /@media\s*\(prefers-reduced-motion:\s*reduce\)[\s\S]*?\.dev-sign\[data-state="playing"\][\s\S]*?animation:\s*none;\s*transition:\s*none/);
+  assert.match(REEL_HTML, /\.dev-sign\[data-state="lit"\],\s*\.dev-sign\[data-state="connected"\],\s*\.dev-sign\[data-state="held"\]\{[^}]*var\(--gold\)/);
+  assert.match(REEL_HTML, /\.dev-sign\[data-state="trouble"\]\{[^}]*var\(--coral\)/);
+  assert.match(REEL_HTML, /\.dev-signs\.hidden\{display:none\}/);
+
+  // No microphone numeric sender endpoints/payloads added
+  assert.equal(REEL_HTML.includes('/api/devices/mic'), false, 'must not implement microphone numeric sender');
+  assert.equal(REEL_HTML.includes('/api/mic/'), false, 'must not implement microphone numeric sender');
+
+  const env = createReelEnv();
+  const row = env.document.getElementById('roomDeviceSigns');
+  // 9 signs + 1 separator = 10 children
+  assert.equal(row.children.length, 10);
+  assert.equal(row.children[3].className, 'dev-signs-sep');
+  assert.equal(row.children[3].getAttribute('aria-hidden'), 'true');
+
+  const signs = readSignElements(env);
+  const expectedKeys = ['bridge', 'watch', 'mic', 'mission', 'fizz', 'ridge', 'hips', 'ferri', 'shirt'];
+  assert.deepEqual(Object.keys(signs), expectedKeys);
+  for (const key of expectedKeys) {
+    assert.equal(signs[key].state, 'unknown');
+    assert.equal(signs[key].role, 'img');
+    assert.ok(signs[key].label.endsWith(': unknown'), `${key} initial aria-label is unknown`);
+    assert.equal(signs[key].title, signs[key].label);
+    assert.ok(signs[key].innerHTML.includes('aria-hidden="true"'), `${key} svg is aria-hidden`);
+  }
+
+  // No device-sign keys stored in localStorage
+  for (const k of env.localStorage._store.keys()) {
+    assert.equal(/sign|felt|device/i.test(k), false, `must not store sign state in localStorage (${k})`);
+  }
+});
+
+test('Device signs normalization matches approved build25 semantics exactly', () => {
+  const env = createReelEnv();
+  const normalize = env.ctx._devSignsNormalize;
+  const labelFor = (key, state) => {
+    const def = env.ctx._DEV_SIGN_DEFS.find(d => d.key === key);
+    return env.ctx._devSignLabel(def, state);
+  };
+
+  // 1) Rejected / invalid payloads -> null
+  for (const bad of [
+    null,
+    undefined,
+    'str',
+    42,
+    [],
+    {},
+    { unrelated: true },
+    { error: 'boom', bridge: { up: true, ago_s: 1 } },
+    { ok: false, bridge: { up: true, ago_s: 1 } },
+    { success: false, felt: ['mission'], felt_ago_s: 2 }
+  ]) {
+    assert.equal(normalize(bad), null, `expected null for ${JSON.stringify(bad)}`);
+  }
+
+  // 2) Signal strict-less-than freshness boundaries (bridge < 15, watch < 180, mic < 15)
+  const freshSignals = normalize({
+    bridge: { up: true, ago_s: 14.9 },
+    watch: { arriving: true, ago_s: 179.9 },
+    mic: { arriving: true, ago_s: 0 }
+  });
+  assert.equal(freshSignals.bridge, 'lit');
+  assert.equal(freshSignals.watch, 'lit');
+  assert.equal(freshSignals.mic, 'lit');
+
+  const boundaryStaleSignals = normalize({
+    bridge: { up: true, ago_s: 15 },
+    watch: { arriving: true, ago_s: 180 },
+    mic: { arriving: true, ago_s: 15 }
+  });
+  assert.equal(boundaryStaleSignals.bridge, 'unknown');
+  assert.equal(boundaryStaleSignals.watch, 'unknown');
+  assert.equal(boundaryStaleSignals.mic, 'unknown');
+
+  const downAndBadSignals = normalize({
+    bridge: { up: false },
+    watch: { arriving: false, ago_s: 9999 },
+    mic: { arriving: 'yes', ago_s: 1 }
+  });
+  assert.equal(downAndBadSignals.bridge, 'dim');
+  assert.equal(downAndBadSignals.watch, 'dim');
+  assert.equal(downAndBadSignals.mic, 'unknown');
+
+  const negativeAndNaNSignals = normalize({
+    bridge: { up: true, ago_s: -1 },
+    watch: { arriving: true, ago_s: Number.NaN },
+    mic: { arriving: true, ago_s: Number.POSITIVE_INFINITY }
+  });
+  assert.equal(negativeAndNaNSignals.bridge, 'unknown');
+  assert.equal(negativeAndNaNSignals.watch, 'unknown');
+  assert.equal(negativeAndNaNSignals.mic, 'unknown');
+
+  // 3) Connected contract (connected_ago_s <= 40), playing validation, and shirt exception
+  const connectedOk = normalize({
+    connected_ago_s: 40,
+    connected: {
+      mission: true,
+      fizz: true,
+      ridge: false,
+      ferri: null,
+      thruster: true,
+      shirt: false // shirt ignores connected contract
+    },
+    felt_ago_s: 180,
+    felt: ['  Shirt ', 'ridge', 123],
+    playing: {
+      mission: { pattern: 'pulse', intensity: 0.4 },
+      fizz: { pattern: 'still', intensity: 0.9 }, // still ignored
+      ridge: { pattern: 'wave', intensity: 0.8 }, // disconnected beats playing when connected present
+      ferri: { pattern: 'wave', intensity: 0 } // zero intensity ignored
+    }
+  });
+  assert.equal(connectedOk.mission, 'playing');
+  assert.equal(connectedOk.fizz, 'connected');
+  assert.equal(connectedOk.ridge, 'disconnected');
+  assert.equal(connectedOk.ferri, 'unknown');
+  assert.equal(connectedOk.hips, 'connected');
+  assert.equal(connectedOk.shirt, 'felt');
+
+  // Stale connected_ago_s (> 40) makes connected devices + hips unknown, while shirt still uses felt/playing
+  const connectedStale = normalize({
+    connected_ago_s: 40.1,
+    connected: { mission: true, fizz: false, ridge: true, ferri: true, thruster: true },
+    felt_ago_s: 10,
+    felt: ['mission', 'shirt'],
+    playing: { shirt: { pattern: 'hug', intensity: 0.5 }, mission: { pattern: 'wave', intensity: 0.5 } }
+  });
+  assert.equal(connectedStale.mission, 'unknown');
+  assert.equal(connectedStale.fizz, 'unknown');
+  assert.equal(connectedStale.ridge, 'unknown');
+  assert.equal(connectedStale.ferri, 'unknown');
+  assert.equal(connectedStale.hips, 'unknown');
+  assert.equal(connectedStale.shirt, 'playing');
+
+  // 4) Legacy / no-connected server: felt + playing fallback & aliases
+  const legacyOk = normalize({
+    felt_ago_s: 12,
+    felt: ['Thruster', 'MISSION', 'ferri'],
+    playing: {
+      fizz: { pattern: 'buzz', intensity: 0.3 },
+      ridge: { pattern: 'wave', intensity: -1 }
+    }
+  });
+  assert.equal(legacyOk.hips, 'felt');
+  assert.equal(legacyOk.mission, 'felt');
+  assert.equal(legacyOk.ferri, 'felt');
+  assert.equal(legacyOk.fizz, 'playing');
+  assert.equal(legacyOk.ridge, 'dim');
+  assert.equal(legacyOk.shirt, 'dim');
+
+  const legacyStale = normalize({
+    felt_ago_s: 180.1,
+    felt: ['thruster', 'mission', 'shirt']
+  });
+  assert.equal(legacyStale.hips, 'unknown');
+  assert.equal(legacyStale.mission, 'unknown');
+  assert.equal(legacyStale.shirt, 'unknown');
+
+  // 5) Hips precedence: trouble > held+playing > held > held:false > connected.thruster > felt
+  assert.equal(
+    normalize({ hips: { trouble: true, held: true }, playing: { thruster: { pattern: 'thrust', intensity: 1 } } }).hips,
+    'trouble'
+  );
+  assert.equal(
+    normalize({ hips: { trouble: false, held: true }, playing: { thruster: { pattern: 'thrust', intensity: 0.6 } } }).hips,
+    'playing'
+  );
+  assert.equal(
+    normalize({ hips: { held: true }, playing: { hips: { pattern: 'still', intensity: 0.6 } } }).hips,
+    'held'
+  );
+  assert.equal(
+    normalize({ hips: { held: false }, connected_ago_s: 1, connected: { thruster: true }, felt_ago_s: 1, felt: ['hips'] }).hips,
+    'dim'
+  );
+  assert.equal(
+    normalize({ connected_ago_s: 5, connected: { thruster: false }, felt_ago_s: 1, felt: ['thruster'] }).hips,
+    'dim'
+  );
+
+  // 6) Accessible labels match approved build25 wording
+  assert.equal(labelFor('bridge', 'lit'), 'Bridge: up');
+  assert.equal(labelFor('bridge', 'dim'), 'Bridge: down');
+  assert.equal(labelFor('bridge', 'unknown'), 'Bridge: unknown');
+  assert.equal(labelFor('watch', 'lit'), 'Watch: arriving');
+  assert.equal(labelFor('watch', 'dim'), 'Watch: not arriving');
+  assert.equal(labelFor('mic', 'lit'), 'Microphone: arriving');
+  assert.equal(labelFor('mic', 'dim'), 'Microphone: not arriving');
+  assert.equal(labelFor('hips', 'trouble'), 'Thruster / Hips: trouble');
+  assert.equal(labelFor('hips', 'playing'), 'Thruster / Hips: playing');
+  assert.equal(labelFor('hips', 'held'), 'Thruster / Hips: held');
+  assert.equal(labelFor('hips', 'connected'), 'Thruster / Hips: connected');
+  assert.equal(labelFor('hips', 'felt'), 'Thruster / Hips: last known to him');
+  assert.equal(labelFor('hips', 'dim'), 'Thruster / Hips: not held');
+  assert.equal(labelFor('mission', 'playing'), 'Mission: playing (last known to him)');
+  assert.equal(labelFor('mission', 'connected'), 'Mission: connected');
+  assert.equal(labelFor('mission', 'disconnected'), 'Mission: disconnected');
+  assert.equal(labelFor('mission', 'felt'), 'Mission: last known to him');
+  assert.equal(labelFor('mission', 'dim'), 'Mission: not last known to him');
+});
+
+test('Device signs lifecycle: Vintos roomScreen active & visible only, 12s poll, current base/auth, no overlap, abort on leave/hide/pagehide', async () => {
+  let feltHandler = async () => makeJsonResponse({
+    bridge: { up: true, ago_s: 2 },
+    watch: { arriving: true, ago_s: 10 },
+    mic: { arriving: false, ago_s: 3 },
+    connected_ago_s: 4,
+    connected: { mission: true, fizz: false, ridge: true, ferri: true, thruster: true },
+    hips: { held: true, trouble: false },
+    playing: { mission: { pattern: 'pulse', intensity: 0.7 } },
+    felt_ago_s: 5,
+    felt: ['shirt']
+  });
+
+  const env = createReelEnv({
+    fetchHandler: async (req) => {
+      if (req.url.includes('/api/devices/felt')) return feltHandler(req);
+      if (req.url.includes('/api/game/reelroom/plan')) return makeJsonResponse({ status: 'planned', actions: [] });
+      if (req.url.includes('/api/game/reelroom/chat')) return makeJsonResponse({ reply: 'Ready.' });
+      if (req.url.includes('/api/game/reelroom/clock')) return makeJsonResponse({ night: true, state: 'unknown', position_s: null });
+      if (req.url.includes('/api/game/reelroom/summary')) return makeJsonResponse({ summary: 'Saved.' });
+    }
+  });
+  await flushMicrotasks();
+
+  // 1) On setupScreen as Vintos: must NOT poll /api/devices/felt and no 12s poll interval active
+  assert.equal(getDeviceSignCalls(env.fetchCalls).length, 0, 'must not poll on setupScreen');
+  assert.equal(env.intervals.some(i => !i.cleared && i.ms === 12000), false, 'no 12s interval on setupScreen');
+  assert.equal(env.document.getElementById('roomDeviceSigns').classList.contains('hidden'), false, 'shown for vintos');
+
+  // 2) On loadingScreen as Vintos: still must NOT poll
+  env.ctx.showScreen('loadingScreen');
+  await flushMicrotasks();
+  assert.equal(getDeviceSignCalls(env.fetchCalls).length, 0, 'must not poll on loadingScreen');
+
+  // 3) Velaris on roomScreen: must NOT poll and row must be hidden
+  env.ctx.setWho('velaris');
+  env.ctx.showScreen('roomScreen');
+  await flushMicrotasks();
+  assert.equal(getDeviceSignCalls(env.fetchCalls).length, 0, 'must not poll for velaris');
+  assert.equal(env.document.getElementById('roomDeviceSigns').classList.contains('hidden'), true, 'hidden for velaris');
+
+  // 4) Switch back to Vintos while on roomScreen -> starts immediately with current base() & auth() & 12s interval
+  env.document.getElementById('aegisUrl').value = 'http://127.0.0.1:8500/';
+  env.document.getElementById('vintosSecret').value = 'secret-alpha';
+  env.clearCalls();
+  env.ctx.setWho('vintos');
+  await flushMicrotasks();
+
+  assert.equal(env.document.getElementById('roomDeviceSigns').classList.contains('hidden'), false);
+  let calls = getDeviceSignCalls(env.fetchCalls);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, 'http://127.0.0.1:8500/api/devices/felt');
+  assert.equal(calls[0].method, 'GET');
+  assert.equal(calls[0].cache, 'no-store');
+  assert.equal(calls[0].headers['X-Vintos-Secret'], 'secret-alpha');
+
+  const pollInterval = env.intervals.find(i => !i.cleared && i.ms === 12000);
+  assert.ok(pollInterval, '12s polling interval registered');
+
+  let signs = readSignElements(env);
+  assert.equal(signs.bridge.state, 'lit');
+  assert.equal(signs.bridge.label, 'Bridge: up');
+  assert.equal(signs.watch.state, 'lit');
+  assert.equal(signs.mic.state, 'dim');
+  assert.equal(signs.mission.state, 'playing');
+  assert.equal(signs.fizz.state, 'disconnected');
+  assert.equal(signs.ridge.state, 'connected');
+  assert.equal(signs.hips.state, 'held');
+  assert.equal(signs.ferri.state, 'connected');
+  assert.equal(signs.shirt.state, 'felt');
+
+  // 5) Changing base()/auth() is picked up on next 12s poll; no overlap while in-flight
+  env.document.getElementById('aegisUrl').value = 'http://10.0.0.9:8500';
+  env.document.getElementById('vintosSecret').value = 'secret-beta';
+  let releaseInflight = null;
+  let capturedSignal = null;
+  feltHandler = (req) => new Promise((resolve, reject) => {
+    capturedSignal = req.signal;
+    req.signal.addEventListener('abort', () => reject(new Error('aborted')));
+    releaseInflight = resolve;
+  });
+
+  const pInflight = pollInterval.fn();
+  await flushMicrotasks();
+  calls = getDeviceSignCalls(env.fetchCalls);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].url, 'http://10.0.0.9:8500/api/devices/felt');
+  assert.equal(calls[1].headers['X-Vintos-Secret'], 'secret-beta');
+
+  // Firing 12s poll again while still in-flight MUST NOT overlap
+  await pollInterval.fn();
+  assert.equal(getDeviceSignCalls(env.fetchCalls).length, 2, 'must not overlap in-flight poll');
+
+  // 6) Leaving roomScreen aborts in-flight fetch, clears 12s interval, resets all signs to unknown
+  env.ctx.showScreen('summaryScreen');
+  await pInflight;
+  await flushMicrotasks();
+  assert.equal(capturedSignal.aborted, true, 'leaving roomScreen aborts in-flight fetch');
+  assert.equal(pollInterval.cleared, true, 'leaving roomScreen clears 12s interval');
+  signs = readSignElements(env);
+  for (const key of Object.keys(signs)) {
+    assert.equal(signs[key].state, 'unknown', `${key} reset to unknown on leave`);
+  }
+
+  // 7) Re-enter roomScreen via startRoom, then hide tab (visibilitychange) -> abort & unknown, then show -> resume
+  env.clearCalls();
+  feltHandler = async () => makeJsonResponse({ bridge: { up: true, ago_s: 1 } });
+  env.ctx.S.film = { title: 'Solaris', year: '1972', runtime_minutes: 167, genre: 'Sci-Fi', director: 'Tarkovsky', logline: '...' };
+  await env.ctx.startRoom();
+  await flushMicrotasks();
+  assert.equal(getDeviceSignCalls(env.fetchCalls).length, 1);
+  assert.equal(readSignElements(env).bridge.state, 'lit');
+
+  const activeInterval2 = env.intervals.find(i => !i.cleared && i.ms === 12000);
+  assert.ok(activeInterval2);
+
+  // Start a slow fetch that rejects only after manual release (simulates rapid hide->show resumePending)
+  let finishAborted = null;
+  let hideSignal = null;
+  feltHandler = (req) => new Promise((resolve) => {
+    hideSignal = req.signal;
+    finishAborted = () => resolve(makeJsonResponse({ bridge: { up: true, ago_s: 1 }, watch: { arriving: true, ago_s: 1 } }));
+  });
+  const pSlow = activeInterval2.fn();
+  await flushMicrotasks();
+
+  // Hide document -> aborts, clears interval, renders unknown
+  env.document.hidden = true;
+  env.document.visibilityState = 'hidden';
+  env.document.dispatchEvent('visibilitychange');
+  assert.equal(hideSignal.aborted, true, 'visibility hidden aborts in-flight poll');
+  assert.equal(activeInterval2.cleared, true, 'visibility hidden clears 12s interval');
+  assert.equal(readSignElements(env).bridge.state, 'unknown', 'visibility hidden resets to unknown');
+
+  // Show document BEFORE old aborted promise unwinds -> queues _devSignsResumePending, no overlap
+  feltHandler = async () => makeJsonResponse({ bridge: { up: true, ago_s: 2 }, mic: { arriving: true, ago_s: 3 } });
+  env.document.hidden = false;
+  env.document.visibilityState = 'visible';
+  env.document.dispatchEvent('visibilitychange');
+  const countBeforeSettle = getDeviceSignCalls(env.fetchCalls).length;
+
+  // Now old promise resolves with stale payload -> ignored because generation incremented, then resumePending fires fresh poll!
+  finishAborted();
+  await pSlow;
+  await flushMicrotasks();
+  assert.equal(getDeviceSignCalls(env.fetchCalls).length, countBeforeSettle + 1, 'resumePending triggers fresh poll after unwind');
+  signs = readSignElements(env);
+  assert.equal(signs.bridge.state, 'lit');
+  assert.equal(signs.mic.state, 'lit');
+  assert.equal(signs.watch.state, 'unknown', 'stale aborted response was ignored');
+
+  // 8) pagehide aborts/stops/unknown; pageshow resumes
+  const activeInterval3 = env.intervals.find(i => !i.cleared && i.ms === 12000);
+  let pagehideSignal = null;
+  feltHandler = (req) => new Promise((resolve, reject) => {
+    pagehideSignal = req.signal;
+    req.signal.addEventListener('abort', () => reject(new Error('pagehide abort')));
+  });
+  const pHide = activeInterval3.fn();
+  await flushMicrotasks();
+  env.window.dispatchEvent('pagehide');
+  await pHide;
+  await flushMicrotasks();
+  assert.equal(pagehideSignal.aborted, true, 'pagehide aborts in-flight poll');
+  assert.equal(activeInterval3.cleared, true, 'pagehide clears 12s interval');
+  assert.equal(readSignElements(env).bridge.state, 'unknown', 'pagehide resets signs to unknown');
+
+  feltHandler = async () => makeJsonResponse({ bridge: { up: true, ago_s: 1 } });
+  const beforePageshow = getDeviceSignCalls(env.fetchCalls).length;
+  env.window.dispatchEvent('pageshow');
+  await flushMicrotasks();
+  assert.equal(getDeviceSignCalls(env.fetchCalls).length, beforePageshow + 1, 'pageshow restarts polling on active roomScreen');
+  assert.equal(readSignElements(env).bridge.state, 'lit');
+
+  // 9) Confirmed endSession stops polling and resets to unknown
+  env.setConfirm(true);
+  await env.ctx.endSession();
+  await flushMicrotasks();
+  assert.equal(env.intervals.some(i => !i.cleared && i.ms === 12000), false, 'endSession clears 12s interval');
+  assert.equal(readSignElements(env).bridge.state, 'unknown', 'endSession resets signs to unknown');
+});
+
+test('Device signs failures & timeout always fall back to unknown and recover cleanly', async () => {
+  let mode = 'ok';
+  let hungSignal = null;
+  const env = createReelEnv({
+    fetchHandler: async (req) => {
+      if (!req.url.includes('/api/devices/felt')) return;
+      if (mode === 'ok') {
+        return makeJsonResponse({
+          bridge: { up: true, ago_s: 1 },
+          connected_ago_s: 2,
+          connected: { mission: true, fizz: true, ridge: true, ferri: true, thruster: true }
+        });
+      }
+      if (mode === 'http500') return makeJsonResponse({ detail: 'server error' }, { status: 500 });
+      if (mode === 'network') throw new Error('ECONNREFUSED');
+      if (mode === 'badjson') {
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => 'application/json' },
+          async json() { throw new SyntaxError('Unexpected token'); }
+        };
+      }
+      if (mode === 'errorpayload') return makeJsonResponse({ error: 'bridge offline', bridge: { up: true, ago_s: 1 } });
+      if (mode === 'empty') return makeJsonResponse({});
+      if (mode === 'hang') {
+        hungSignal = req.signal;
+        return new Promise((resolve, reject) => {
+          req.signal.addEventListener('abort', () => reject(new Error('timeout abort')));
+        });
+      }
+    }
+  });
+  await flushMicrotasks();
+  env.ctx.showScreen('roomScreen');
+  await flushMicrotasks();
+
+  const pollInterval = env.intervals.find(i => !i.cleared && i.ms === 12000);
+  assert.ok(pollInterval);
+
+  const assertAllUnknown = (label) => {
+    const signs = readSignElements(env);
+    for (const [k, v] of Object.entries(signs)) {
+      assert.equal(v.state, 'unknown', `${label}: ${k} must be unknown`);
+    }
+  };
+
+  // Start lit/connected
+  assert.equal(readSignElements(env).bridge.state, 'lit');
+  assert.equal(readSignElements(env).mission.state, 'connected');
+
+  // Test each failure mode transitions from lit -> unknown, then recovers on ok
+  for (const failMode of ['http500', 'network', 'badjson', 'errorpayload', 'empty']) {
+    mode = 'ok';
+    await pollInterval.fn();
+    assert.equal(readSignElements(env).bridge.state, 'lit', `recovered before ${failMode}`);
+
+    mode = failMode;
+    await pollInterval.fn();
+    assertAllUnknown(failMode);
+  }
+
+  // Test 8s timeout aborts hung request, resets to unknown, and clears in-flight so next poll recovers
+  mode = 'ok';
+  await pollInterval.fn();
+  assert.equal(readSignElements(env).bridge.state, 'lit');
+
+  mode = 'hang';
+  const beforeTimeoutCount = env.timeouts.length;
+  const pHung = pollInterval.fn();
+  await flushMicrotasks();
+
+  const timeoutEntry = env.timeouts.slice(beforeTimeoutCount).find(t => t.ms === 8000 && !t.cleared);
+  assert.ok(timeoutEntry, '8000ms timeout timer registered for poll');
+  assert.equal(hungSignal.aborted, false);
+
+  // Trigger the 8000ms timeout
+  timeoutEntry.fn();
+  await pHung;
+  await flushMicrotasks();
+
+  assert.equal(hungSignal.aborted, true, '8s timeout aborts fetch signal');
+  assert.equal(timeoutEntry.cleared, true, 'timeout cleared in finally');
+  assertAllUnknown('timeout');
+
+  // Subsequent poll recovers cleanly (in-flight was cleared)
+  mode = 'ok';
+  await pollInterval.fn();
+  assert.equal(readSignElements(env).bridge.state, 'lit');
+  assert.equal(readSignElements(env).mission.state, 'connected');
 });
