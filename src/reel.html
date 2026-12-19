@@ -334,6 +334,7 @@ const WHO={
 let who=WHO[localStorage.getItem('reel.who')||'velaris']||WHO.velaris;
 function auth(json){const h={[who.header]:who.secret()};if(json)h['Content-Type']='application/json';return h}
 function setWho(name){
+  if(who.name!==name)window.reelPhysloop?.stop();
   who=WHO[name]||WHO.velaris; localStorage.setItem('reel.who',who.name);
   document.getElementById('whoVelaris').className='who-btn'+(who.name==='velaris'?' active':'');
   document.getElementById('whoVintos').className='who-btn'+(who.name==='vintos'?' active vintos':'');
@@ -390,6 +391,7 @@ async function resumeSession(){
   S.lastInterruption=Date.now();
   resetFilmClock();
   showScreen('roomScreen');
+  if(who.name==='vintos')window.reelPhysloop?.start({elapsedMs:Math.max(0,Date.now()-S.sessionStart)});
   document.getElementById('nowPlaying').textContent=S.film.title||'—';
   if(who.name==='vintos')refreshBrain();
   renderPlannedStrip();
@@ -504,6 +506,7 @@ async function startRoom(){
     );
   }catch(e){ opening='[I could not reach his side of the room: '+e.message+']'; }
   showScreen('roomScreen');
+  if(who.name==='vintos')window.reelPhysloop?.startNewNight();
   document.getElementById('nowPlaying').textContent=S.film.title;
   if(who.name==='vintos'){refreshBrain();startFilmClockSync();}  // reflect his live speaking model in the in-room bar
   renderPlannedStrip();
@@ -1620,7 +1623,7 @@ function appendSticker(emoji,label){
   return div;
 }
 function setLoading(t,s){document.getElementById('loadingText').textContent=t;document.getElementById('loadingStep').textContent=s}
-function showScreen(id){document.querySelectorAll('.screen').forEach(s=>s.classList.remove('active'));document.getElementById(id).classList.add('active');if(_devSignsInitialized)_devSignsSync()}
+function showScreen(id){if(id!=='roomScreen'){window.reelPhysloop?.stop();if(S.recording)stopMic();}document.querySelectorAll('.screen').forEach(s=>s.classList.remove('active'));document.getElementById(id).classList.add('active');if(_devSignsInitialized)_devSignsSync()}
 function fmtTime(ms){const s=Math.floor(ms/1000),m=Math.floor(s/60),h=Math.floor(m/60);return h>0?`${h}:${String(m%60).padStart(2,'0')}:${String(s%60).padStart(2,'0')}`:`${String(m).padStart(2,'0')}:${String(s%60).padStart(2,'0')}`}
 
 document.getElementById('filmInput').addEventListener('keydown',e=>{if(e.key==='Enter')loadFilm()});
@@ -1665,13 +1668,19 @@ async function toggleMic(){
 }
 
 async function startMic(){
+  if(S.recording||S.micStarting)return;
+  S.micStarting=true;
+  let stream;
   try{
-    const stream = await navigator.mediaDevices.getUserMedia({audio:true});
+    await window.reelPhysloop?.setFilmMicBusy(true);
+    stream = await navigator.mediaDevices.getUserMedia({audio:true});
+    if(S.ending||document.hidden||!document.getElementById('roomScreen').classList.contains('active')){stream.getTracks().forEach(t=>t.stop());window.reelPhysloop?.setFilmMicBusy(false);return;}
     const chunks = [];
     S.mediaRecorder = new MediaRecorder(stream);
     S.mediaRecorder.ondataavailable = e => chunks.push(e.data);
     S.mediaRecorder.onstop = async () => {
       stream.getTracks().forEach(t=>t.stop());
+      window.reelPhysloop?.setFilmMicBusy(false);
       const blob = new Blob(chunks, {type:'audio/webm'});
       await analyzeAudio(blob);
     };
@@ -1681,8 +1690,10 @@ async function startMic(){
     // auto stop after 30s
     setTimeout(()=>{ if(S.recording) stopMic(); }, 30000);
   }catch(e){
+    stream?.getTracks().forEach(t=>t.stop());
+    window.reelPhysloop?.setFilmMicBusy(false);
     appendSticker('⚠','mic access denied');
-  }
+  }finally{S.micStarting=false;}
 }
 
 function stopMic(){
@@ -1747,6 +1758,7 @@ async function analyzeAudio(blob){
 async function endSession(){
   if(!confirm('End the session and save '+who.her+' memory?')) return;
   S.ending=true;
+  if(S.recording)stopMic();
   document.getElementById('endBtn').style.display='none';
   showScreen('loadingScreen');
   setLoading(who.She+' is writing '+who.her+' memory of this…','');
@@ -2118,6 +2130,14 @@ setInterval(pollLMStatus,10000);
 pollLMStatus();
 // ── END LM STATUS ─────────────────────────────────────────────────
 
+</script>
+<script type="module">
+import {createPhysloopController,attachBrowserLifecycle} from './js/physloop/index.js';
+const listener=createPhysloopController({getCredentials:()=>({baseUrl:base(),headers:auth()}),initialForeground:!document.hidden});
+window.reelPhysloop=listener;
+attachBrowserLifecycle(listener);
+window.addEventListener('pageshow',()=>listener.setForeground(!document.hidden));
+if(who.name==='vintos'&&document.getElementById('roomScreen').classList.contains('active'))listener.start({elapsedMs:Math.max(0,Date.now()-S.sessionStart)});
 </script>
 </body>
 </html>
