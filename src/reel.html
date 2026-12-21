@@ -307,7 +307,7 @@ body{background:var(--bg);color:var(--text);font-family:'Inconsolata',monospace;
 <div class="input-bar">
   <textarea class="chat-input" id="chatInput" placeholder="say something…" rows="1"
     oninput="autoResize(this)"></textarea>
-  <button class="cast-btn" id="castBtn" onclick="toggleCast()" aria-label="Cast my phone or computer screen into the room">📡</button>
+  <button class="cast-btn" id="castBtn" onclick="toggleCast()" aria-label="Cast my phone or computer screen into the room" title="Cast film tab — in Chrome, pick the tab and tick 'Also share tab audio' so he hears the film">📡</button>
   <button class="capture-btn" id="captureBtn" onclick="captureNow()" aria-label="Capture TV frame">📷</button>
   <button class="mic-btn" id="micBtn" onclick="toggleMic()">🎙</button>
   <button class="send-btn" onclick="sendMessage()">↑</button>
@@ -410,8 +410,8 @@ if(typeof document.addEventListener==='function'){
   });
 }
 if(typeof window!=='undefined'&&typeof window.addEventListener==='function'){
-  window.addEventListener('pagehide',()=>disablePhysloopListener({keepalive:true}));
-  window.addEventListener('beforeunload',()=>disablePhysloopListener({keepalive:true}));
+  window.addEventListener('pagehide',()=>{disablePhysloopListener({keepalive:true});if(typeof S!=='undefined'&&(S.casting||S.castStarting))stopCast();});
+  window.addEventListener('beforeunload',()=>{disablePhysloopListener({keepalive:true});if(typeof S!=='undefined'&&(S.casting||S.castStarting))stopCast();});
   window.addEventListener('pageshow',()=>{
     if(document.hidden||(typeof document.visibilityState==='string'&&document.visibilityState==='hidden')){
       disablePhysloopListener({keepalive:true});
@@ -421,6 +421,7 @@ if(typeof window!=='undefined'&&typeof window.addEventListener==='function'){
 }
 function setWho(name){
   const nextWho=WHO[name]||WHO.velaris;
+  if(who.name!==nextWho.name&&typeof S!=='undefined'&&(S.casting||S.castStarting))stopCast();
   if(who.name!==nextWho.name||nextWho.name!=='vintos')disablePhysloopListener();
   who=nextWho; localStorage.setItem('reel.who',who.name);
   renderPhysloopSwitch();
@@ -534,7 +535,7 @@ const S={
   toneHistory:[], // [{intensity,clarity,stability,t}]
   currentEdge:null, screenshotUrl:null,
   pendingFrame:null, // {b64, at} — a frame she just grabbed, waiting to ride her next turn to the frontier model
-  castStream:null, castTimer:null, casting:false, panePoll:null, castWatch:null, paused:false,
+  castStream:null, castTimer:null, casting:false, castStarting:false, castGen:0, castCleanups:[], panePoll:null, castWatch:null, paused:false,
   filmClock:{night:false,state:'unknown',position_s:null,anchor_at:null,anchor_position_s:null,speed:1,source:null,offset_s:0},
   clockPollInterval:null, clockUiInterval:null, filmPosDirty:false, filmPosAutoValue:'',
   inflightTurns:new Set()
@@ -693,35 +694,101 @@ async function captureNow(){
 
 // ── CAST: mirror THIS device's screen into the room. The OS screen grab gets past a streaming
 //    app that blocks in-page screenshots, so his eyes and the capture button see the real film. ──
+const CAST_DISPLAY_MEDIA_CONSTRAINTS={video:{frameRate:2},audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}};
+const CAST_NO_AUDIO_GUIDANCE="No sound shared: tick 'Also share tab audio' to let him hear the film.";
 async function toggleCast(){
-  if(S.casting){stopCast();appendSticker('📡','stopped casting');return}
+  if(S.casting||S.castStarting){stopCast();appendSticker('📡','stopped casting');return}
   if(!navigator.mediaDevices||!navigator.mediaDevices.getDisplayMedia){
-    appendSticker('⚠','this device can’t share its screen — cast from a computer browser');return}
+    appendSticker('⚠','this device can’t share its screen — cast from Chrome on a computer');return}
+  const gen=++S.castGen;
+  S.castStarting=true;
+  let stream=null;
   try{
-    S.castStream=await navigator.mediaDevices.getDisplayMedia({video:{frameRate:2},audio:false});
-  }catch(e){appendSticker('⚠','screen share cancelled — '+e.message);return}
+    stream=await navigator.mediaDevices.getDisplayMedia(CAST_DISPLAY_MEDIA_CONSTRAINTS);
+  }catch(e){
+    if(gen===S.castGen)S.castStarting=false;
+    appendSticker('⚠','screen share cancelled — '+e.message);return
+  }
+  if(gen!==S.castGen||S.ending||!document.getElementById('roomScreen')?.classList?.contains('active')){
+    try{stream.getTracks().forEach(t=>t.stop())}catch(e){}
+    if(gen===S.castGen)S.castStarting=false;
+    return;
+  }
+  S.castStarting=false;
+  S.castStream=stream;
   S.casting=true;
   document.getElementById('castBtn').classList.add('on');
   const vid=document.createElement('video');vid.muted=true;vid.srcObject=S.castStream;
   await vid.play().catch(()=>{});
+  if(gen!==S.castGen||!S.casting||S.castStream!==stream)return;
   const cv=document.createElement('canvas');
-  S.castStream.getVideoTracks()[0].addEventListener('ended',()=>{stopCast();appendSticker('📡','screen share ended');});
+  const videoTrack=(typeof stream.getVideoTracks==='function'?stream.getVideoTracks()[0]:null)||null;
+  const audioTrack=(typeof stream.getAudioTracks==='function'?stream.getAudioTracks().find(t=>t&&t.readyState!=='ended'):null)||null;
+  const onCastEnded=()=>{
+    if(S.castStream!==stream||gen!==S.castGen)return;
+    stopCast();appendSticker('📡','screen share ended');
+  };
+  if(videoTrack&&typeof videoTrack.addEventListener==='function'){
+    videoTrack.addEventListener('ended',onCastEnded);
+    S.castCleanups.push(()=>{try{videoTrack.removeEventListener?.('ended',onCastEnded)}catch(e){}});
+  }
+  if(typeof stream.addEventListener==='function'){
+    stream.addEventListener('inactive',onCastEnded);
+    S.castCleanups.push(()=>{try{stream.removeEventListener?.('inactive',onCastEnded)}catch(e){}});
+    const onRemoveTrack=(ev)=>{
+      if(S.castStream!==stream||gen!==S.castGen)return;
+      const tr=ev&&ev.track;
+      if(tr===videoTrack||!stream.getVideoTracks?.().some(t=>t&&t.readyState!=='ended')){
+        onCastEnded();
+      }else if(tr===audioTrack){
+        try{window.reelCastAudio?.stop?.()}catch(e){}
+      }
+    };
+    stream.addEventListener('removetrack',onRemoveTrack);
+    S.castCleanups.push(()=>{try{stream.removeEventListener?.('removetrack',onRemoveTrack)}catch(e){}});
+  }
   const push=async()=>{
-    if(!S.casting||S.paused)return;
+    if(!S.casting||S.paused||gen!==S.castGen)return;
     const w=vid.videoWidth,h=vid.videoHeight; if(!w||!h)return;
     cv.width=Math.min(w,1280);cv.height=Math.round(cv.width*h/w);
     cv.getContext('2d').drawImage(vid,0,0,cv.width,cv.height);
     const blob=await new Promise(r=>cv.toBlob(r,'image/jpeg',0.72));
-    if(!blob)return;
+    if(!blob||!S.casting||S.paused||gen!==S.castGen)return;
     try{await fetch(`${base()}/api/game/reelroom/cast`,{method:'POST',headers:{...auth(),'Content-Type':'image/jpeg'},body:blob})}catch(e){}
   };
   S.castTimer=setInterval(push,650);push();
   startPanePoll();
   appendSticker('📡','casting your screen into the room');
+  if(who.name!=='vintos')return;
+  if(!audioTrack){
+    appendSticker('🔇',CAST_NO_AUDIO_GUIDANCE);
+  }else if(window.reelCastAudio&&typeof window.reelCastAudio.start==='function'){
+    try{
+      window.reelCastAudio.setPaused?.(Boolean(S.paused));
+      const audioRes=await window.reelCastAudio.start(audioTrack);
+      if(gen!==S.castGen||!S.casting||S.castStream!==stream)return;
+      if(audioRes&&audioRes.started===false&&audioRes.reason==='no_audio_track'){
+        appendSticker('🔇',CAST_NO_AUDIO_GUIDANCE);
+      }
+    }catch(e){
+      // Retain picture cast when digital film audio fails.
+      if(gen===S.castGen){
+        try{window.reelCastAudio.stop?.()}catch(_){}
+        appendSticker('⚠','sound sharing could not start — cast from Chrome');
+      }
+    }
+  }
 }
 function stopCast(){
+  S.castGen++;
+  S.castStarting=false;
   S.casting=false;
   if(S.castTimer){clearInterval(S.castTimer);S.castTimer=null}
+  if(S.castCleanups&&S.castCleanups.length){
+    for(const fn of S.castCleanups){try{fn()}catch(e){}}
+    S.castCleanups.length=0;
+  }
+  try{window.reelCastAudio?.stop?.()}catch(e){}
   if(S.castStream){try{S.castStream.getTracks().forEach(t=>t.stop())}catch(e){}S.castStream=null}
   const b=document.getElementById('castBtn');if(b)b.classList.remove('on');
   stopPanePoll();
@@ -762,6 +829,7 @@ function stopWatchForCast(){if(S.castWatch){clearInterval(S.castWatch);S.castWat
 // ── PAUSE the night: freeze his eyes and hold his reactions. Nothing is captured while paused. ──
 function togglePause(){
   S.paused=!S.paused;
+  try{window.reelCastAudio?.setPaused?.(S.paused)}catch(e){}
   const b=document.getElementById('pauseBtn');
   b.classList.toggle('on',S.paused);b.textContent=S.paused?'▶':'⏸';
   if(S.paused){
@@ -1713,7 +1781,7 @@ function appendSticker(emoji,label){
   return div;
 }
 function setLoading(t,s){document.getElementById('loadingText').textContent=t;document.getElementById('loadingStep').textContent=s}
-function showScreen(id){if(id!=='roomScreen'){disablePhysloopListener();if(S.recording)stopMic();}document.querySelectorAll('.screen').forEach(s=>s.classList.remove('active'));document.getElementById(id).classList.add('active');if(_devSignsInitialized)_devSignsSync()}
+function showScreen(id){if(id!=='roomScreen'){disablePhysloopListener();if(S.recording)stopMic();if(S.casting||S.castStarting)stopCast();}document.querySelectorAll('.screen').forEach(s=>s.classList.remove('active'));document.getElementById(id).classList.add('active');if(_devSignsInitialized)_devSignsSync()}
 function fmtTime(ms){const s=Math.floor(ms/1000),m=Math.floor(s/60),h=Math.floor(m/60);return h>0?`${h}:${String(m%60).padStart(2,'0')}:${String(s%60).padStart(2,'0')}`:`${String(m).padStart(2,'0')}:${String(s%60).padStart(2,'0')}`}
 
 document.getElementById('filmInput').addEventListener('keydown',e=>{if(e.key==='Enter')loadFilm()});
@@ -1857,7 +1925,7 @@ async function endSession(){
   clearInterval(S.interruptInterval);
   clearInterval(S.actionInterval);
   stopFilmClockSync();
-  stopCast();stopWatchForCast();S.paused=false;
+  stopCast();stopWatchForCast();S.paused=false;try{window.reelCastAudio?.setPaused?.(false)}catch(e){}
   if(who.name==='vintos'&&S.film?.title){
     if(!await endFilmClock())appendSticker('⚠','film clock could not close');
   }
@@ -2224,6 +2292,7 @@ pollLMStatus();
 </script>
 <script type="module">
 import {createPhysloopController,attachBrowserLifecycle} from './js/physloop/index.js';
+import {createCastAudioSender} from './js/cast-audio/index.js';
 const listener=createPhysloopController({
   getCredentials:()=>({baseUrl:base(),headers:auth()}),
   initialForeground:!document.hidden,
@@ -2231,6 +2300,10 @@ const listener=createPhysloopController({
   onStateChange:(state)=>window.syncPhysloopFromState?.(state),
 });
 window.reelPhysloop=listener;
+window.reelCastAudio=createCastAudioSender({
+  getCredentials:()=>({baseUrl:base(),headers:auth()}),
+  isPaused:()=>typeof S!=='undefined'&&Boolean(S.paused),
+});
 attachBrowserLifecycle(listener);
 window.addEventListener('pageshow',()=>{
   if(document.hidden){window.disablePhysloopListener?.({keepalive:true});}

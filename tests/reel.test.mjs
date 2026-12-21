@@ -9,6 +9,11 @@ import {
   createPhysloopController,
 } from '../src/js/physloop/index.js';
 import {
+  CHUNK_BYTES,
+  NO_AUDIO_TRACK_GUIDANCE,
+  createCastAudioSender,
+} from '../src/js/cast-audio/index.js';
+import {
   FakeClock,
   createMockAudioAdapter,
 } from './physloop/helpers.js';
@@ -2099,4 +2104,366 @@ test('Numeric listener switch enables deliberately, stops/releases immediately o
   assert.equal(phys.releases().length, 4);
 
   await phys.listener.destroy();
+});
+
+// ── DIGITAL FILM AUDIO CAST TESTS ────────────────────────────────────────────
+
+function createCastMockTrack(kind) {
+  const listeners = new Map();
+  return {
+    kind,
+    readyState: 'live',
+    stopped: false,
+    stop() {
+      this.stopped = true;
+      this.readyState = 'ended';
+    },
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      listeners.get(type)?.delete(fn);
+    },
+    triggerEnded() {
+      this.readyState = 'ended';
+      for (const fn of [...(listeners.get('ended') || [])]) fn();
+    },
+  };
+}
+
+function createCastDisplayStream({ withAudio = true } = {}) {
+  const videoTrack = createCastMockTrack('video');
+  const audioTrack = withAudio ? createCastMockTrack('audio') : null;
+  const listeners = new Map();
+  return {
+    videoTrack,
+    audioTrack,
+    getVideoTracks: () => [videoTrack],
+    getAudioTracks: () => (audioTrack ? [audioTrack] : []),
+    getTracks: () => (audioTrack ? [videoTrack, audioTrack] : [videoTrack]),
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      listeners.get(type)?.delete(fn);
+    },
+    triggerInactive() {
+      for (const fn of [...(listeners.get('inactive') || [])]) fn();
+    },
+  };
+}
+
+function attachCastEnv(env, { sampleRate = 48000, failAddModule = null } = {}) {
+  const displayMediaCalls = [];
+  const gumCalls = [];
+  const contexts = [];
+  const worklets = [];
+  const gains = [];
+  const sourceStreams = [];
+
+  // Extend document.createElement for video & canvas elements used in toggleCast
+  const origCreate = env.document.createElement.bind(env.document);
+  env.document.createElement = (tag) => {
+    const el = origCreate(tag);
+    if (String(tag).toLowerCase() === 'video') {
+      el.videoWidth = 640;
+      el.videoHeight = 360;
+      el.play = async () => {};
+    } else if (String(tag).toLowerCase() === 'canvas') {
+      el.getContext = () => ({ drawImage() {} });
+      el.toBlob = (cb) => cb({ type: 'image/jpeg', _data: 'frame' });
+    }
+    return el;
+  };
+
+  class MockMediaStream {
+    constructor(tracks = []) { this._tracks = [...tracks]; }
+    getTracks() { return [...this._tracks]; }
+    getAudioTracks() { return this._tracks.filter(t => t.kind === 'audio'); }
+    getVideoTracks() { return this._tracks.filter(t => t.kind === 'video'); }
+  }
+
+  class MockAudioContext {
+    constructor() {
+      this.sampleRate = sampleRate;
+      this.state = 'suspended';
+      this.destination = { kind: 'destination' };
+      this.audioWorklet = {
+        addModule: async () => {
+          if (failAddModule) throw failAddModule;
+        },
+      };
+      contexts.push(this);
+    }
+    async resume() { this.state = 'running'; }
+    createMediaStreamSource(stream) {
+      sourceStreams.push(stream);
+      return { kind: 'source', connect() {}, disconnect() {} };
+    }
+    createGain() {
+      const g = { kind: 'gain', gain: { value: 1 }, connect() {}, disconnect() {} };
+      gains.push(g);
+      return g;
+    }
+    async close() { this.state = 'closed'; }
+  }
+
+  class MockAudioWorkletNode {
+    constructor(ctx, name, opts) {
+      this.ctx = ctx;
+      this.name = name;
+      this.opts = opts;
+      this.postedMessages = [];
+      this.port = {
+        onmessage: null,
+        postMessage: (msg) => this.postedMessages.push(msg),
+      };
+      worklets.push(this);
+    }
+    connect() {}
+    disconnect() {}
+    emitChunk(byteLength = CHUNK_BYTES) {
+      const buf = new ArrayBuffer(byteLength);
+      new Uint8Array(buf).fill(0x1f);
+      this.port.onmessage?.({
+        data: { type: 'chunk', pcm: buf, sampleRate: 16000, samples: byteLength / 2, bytes: byteLength },
+      });
+    }
+  }
+
+  let nextStreamFactory = () => createCastDisplayStream({ withAudio: true });
+  env.ctx.navigator.mediaDevices = {
+    async getDisplayMedia(constraints) {
+      displayMediaCalls.push(JSON.parse(JSON.stringify(constraints)));
+      return nextStreamFactory();
+    },
+    async getUserMedia(constraints) {
+      gumCalls.push(constraints);
+      throw new Error('getUserMedia must not be called by cast audio');
+    },
+  };
+
+  env.window.reelCastAudio = createCastAudioSender({
+    getCredentials: () => ({ baseUrl: env.ctx.base(), headers: env.ctx.auth() }),
+    isPaused: () => Boolean(env.ctx.S.paused),
+    fetch: env.ctx.fetch,
+    now: () => env.ctx.Date.now(),
+    AudioContext: MockAudioContext,
+    AudioWorkletNode: MockAudioWorkletNode,
+    MediaStream: MockMediaStream,
+  });
+
+  return {
+    displayMediaCalls,
+    gumCalls,
+    contexts,
+    worklets,
+    gains,
+    sourceStreams,
+    setNextStream(streamOrFactory) {
+      nextStreamFactory = typeof streamOrFactory === 'function' ? streamOrFactory : () => streamOrFactory;
+    },
+    framePosts: () => env.fetchCalls.filter(c => /\/api\/game\/reelroom\/cast$/.test(c.url) && c.method === 'POST'),
+    audioPosts: () => env.fetchCalls.filter(c => c.url.includes('/api/game/reelroom/cast/audio') && c.method === 'POST'),
+    stickers: () => env.document.getElementById('chatLog').children.filter(c => c.classList.contains('action-sticker')).map(c => c.innerHTML),
+  };
+}
+
+test('Digital film cast: getDisplayMedia constraints, no suppressLocalAudioPlayback, exact Chrome no-audio guidance while retaining picture', async () => {
+  assert.equal(REEL_HTML.includes('suppressLocalAudioPlayback'), false, 'must never set suppressLocalAudioPlayback');
+  assert.ok(REEL_HTML.includes(NO_AUDIO_TRACK_GUIDANCE), 'exact no-audio guidance line present');
+
+  const env = createReelEnv();
+  await flushMicrotasks();
+  env.ctx.showScreen('roomScreen');
+  const cast = attachCastEnv(env);
+  env.clearCalls();
+
+  // Stream with video only (no audio track)
+  const noAudioStream = createCastDisplayStream({ withAudio: false });
+  cast.setNextStream(noAudioStream);
+
+  await env.ctx.toggleCast();
+  await flushMicrotasks();
+
+  assert.deepEqual(cast.displayMediaCalls, [{
+    video: { frameRate: 2 },
+    audio: {
+      echoCancellation: false,
+      noiseSuppression: false,
+      autoGainControl: false,
+    },
+  }]);
+  assert.equal(cast.gumCalls.length, 0, 'never touches microphone getUserMedia');
+  assert.equal(env.ctx.S.casting, true, 'picture cast remains active without audio track');
+  assert.ok(cast.framePosts().length >= 1, 'picture frames still POST to /api/game/reelroom/cast');
+  assert.equal(cast.audioPosts().length, 0, 'no audio POSTs when audio track absent');
+  assert.equal(cast.contexts.length, 0, 'no AudioContext opened when audio track absent');
+  assert.ok(
+    cast.stickers().some(s => s.includes("No sound shared: tick 'Also share tab audio' to let him hear the film.")),
+    'exact short guidance line shown when no audio track'
+  );
+
+  env.ctx.stopCast();
+});
+
+test('Digital film cast: route headers, epoch X-Seq across casts, pause skip, audio error retention, and full lifecycle stop/cleanup', async () => {
+  let audioStatus = 200;
+  const env = createReelEnv({
+    startNowMs: 1_797_868_908_000,
+    fetchHandler: async (req) => {
+      if (req.url.includes('/api/game/reelroom/cast/audio')) {
+        return makeJsonResponse({ ok: audioStatus < 400 }, { status: audioStatus });
+      }
+      if (req.url.includes('/api/game/reelroom/summary')) {
+        return makeJsonResponse({ summary: 'Saved.' });
+      }
+    },
+  });
+  await flushMicrotasks();
+  env.ctx.showScreen('roomScreen');
+  env.ctx.S.film = { title: 'Alien', year: '1979' };
+  env.ctx.S.sessionStart = env.ctx.Date.now() - 10_000;
+
+  const cast = attachCastEnv(env);
+  env.clearCalls();
+
+  // 1) Start cast with audio track -> picture + 160000-byte raw PCM audio with X-Vintos-Secret, X-Rate:16000, epoch X-Seq
+  const stream1 = createCastDisplayStream({ withAudio: true });
+  cast.setNextStream(stream1);
+  await env.ctx.toggleCast();
+  await flushMicrotasks();
+
+  assert.equal(env.ctx.S.casting, true);
+  assert.equal(cast.sourceStreams.length, 1);
+  assert.deepEqual(cast.sourceStreams[0].getTracks(), [stream1.audioTrack], 'worklet receives ONLY provided audio track');
+  assert.equal(cast.gains[0].gain.value, 0, 'silent audio graph with zero audible output');
+
+  cast.worklets[0].emitChunk(160000);
+  await flushMicrotasks();
+  assert.equal(cast.audioPosts().length, 1);
+  const firstAudio = cast.audioPosts()[0];
+  assert.equal(firstAudio.url, 'http://127.0.0.1:8500/api/game/reelroom/cast/audio');
+  assert.equal(firstAudio.headers['X-Vintos-Secret'], 'test-secret');
+  assert.equal(firstAudio.headers['Content-Type'], 'application/octet-stream');
+  assert.equal(firstAudio.headers['X-Rate'], '16000');
+  assert.equal(firstAudio.body.byteLength, 160000);
+  const seq1 = Number(firstAudio.headers['X-Seq']);
+  assert.equal(Number.isSafeInteger(seq1), true);
+  assert.ok(seq1 >= 1_797_868_908_000);
+
+  // 2) Pause skips both picture and audio; unpause resumes
+  env.ctx.togglePause();
+  const framesBeforePause = cast.framePosts().length;
+  const audioBeforePause = cast.audioPosts().length;
+  cast.worklets[0].emitChunk(160000);
+  const castPushInterval = env.intervals.find(i => !i.cleared && i.ms === 650);
+  await castPushInterval.fn();
+  await flushMicrotasks();
+  assert.equal(cast.framePosts().length, framesBeforePause, 'picture pauses');
+  assert.equal(cast.audioPosts().length, audioBeforePause, 'audio skips when paused');
+
+  env.ctx.togglePause();
+  env.advanceMs(5000);
+  cast.worklets[0].emitChunk(160000);
+  await flushMicrotasks();
+  assert.equal(cast.audioPosts().length, audioBeforePause + 1);
+
+  // 3) Audio upload error retains picture cast
+  audioStatus = 500;
+  cast.worklets[0].emitChunk(160000);
+  await flushMicrotasks();
+  assert.equal(env.ctx.S.casting, true, 'picture cast retained after audio HTTP error');
+  audioStatus = 200;
+
+  // 4) Audio track ended stops audio & cleans up AudioContext, while picture remains active
+  stream1.audioTrack.triggerEnded();
+  await flushMicrotasks();
+  assert.equal(cast.contexts[0].state, 'closed');
+  assert.equal(env.ctx.S.casting, true, 'picture remains when only audio track ends');
+
+  // 5) Video track ended stops picture cast and cleans up
+  stream1.videoTrack.triggerEnded();
+  await flushMicrotasks();
+  assert.equal(env.ctx.S.casting, false);
+
+  // 6) Cast toggle off stops both and X-Seq continues increasing across casts (no reset!)
+  env.advanceMs(5000);
+  const stream2 = createCastDisplayStream({ withAudio: true });
+  cast.setNextStream(stream2);
+  await env.ctx.toggleCast();
+  await flushMicrotasks();
+  const worklet2 = cast.worklets[1];
+  const savedOnMsg2 = worklet2.port.onmessage;
+  worklet2.emitChunk(160000);
+  await flushMicrotasks();
+  const seqAfterRestart = Number(cast.audioPosts().at(-1).headers['X-Seq']);
+  assert.ok(seqAfterRestart > seq1, 'X-Seq must increase across casts without resetting');
+
+  // Toggle cast OFF -> stops audio, closes context, prevents late uploads from previous generation
+  await env.ctx.toggleCast();
+  await flushMicrotasks();
+  assert.equal(env.ctx.S.casting, false);
+  assert.equal(cast.contexts[1].state, 'closed');
+  const audioCountAtStop = cast.audioPosts().length;
+  savedOnMsg2({ data: { type: 'chunk', pcm: new ArrayBuffer(160000), sampleRate: 16000, samples: 80000, bytes: 160000 } });
+  await flushMicrotasks();
+  assert.equal(cast.audioPosts().length, audioCountAtStop, 'no late upload from stopped cast generation');
+
+  // 7) Stream inactive stops cast & cleans up
+  const stream3 = createCastDisplayStream({ withAudio: true });
+  cast.setNextStream(stream3);
+  await env.ctx.toggleCast();
+  await flushMicrotasks();
+  stream3.triggerInactive();
+  await flushMicrotasks();
+  assert.equal(env.ctx.S.casting, false);
+  assert.equal(cast.contexts[2].state, 'closed');
+
+  // 8) Room exit (showScreen('setupScreen')) stops cast & cleans up
+  const stream4 = createCastDisplayStream({ withAudio: true });
+  cast.setNextStream(stream4);
+  await env.ctx.toggleCast();
+  await flushMicrotasks();
+  env.ctx.showScreen('setupScreen');
+  await flushMicrotasks();
+  assert.equal(env.ctx.S.casting, false);
+  assert.equal(cast.contexts[3].state, 'closed');
+
+  // 9) pagehide stops cast & cleans up
+  env.ctx.showScreen('roomScreen');
+  const stream5 = createCastDisplayStream({ withAudio: true });
+  cast.setNextStream(stream5);
+  await env.ctx.toggleCast();
+  await flushMicrotasks();
+  env.window.dispatchEvent('pagehide');
+  await flushMicrotasks();
+  assert.equal(env.ctx.S.casting, false);
+  assert.equal(cast.contexts[4].state, 'closed');
+
+  // 10) Room end (endSession) stops cast & cleans up
+  const stream6 = createCastDisplayStream({ withAudio: true });
+  cast.setNextStream(stream6);
+  await env.ctx.toggleCast();
+  await flushMicrotasks();
+  env.setConfirm(true);
+  await env.ctx.endSession();
+  await flushMicrotasks();
+  assert.equal(env.ctx.S.casting, false);
+  assert.equal(cast.contexts[5].state, 'closed');
+
+  // 11) Audio setup failure (addModule rejects) retains picture cast cleanly
+  const envErr = createReelEnv();
+  await flushMicrotasks();
+  envErr.ctx.showScreen('roomScreen');
+  const castErr = attachCastEnv(envErr, { failAddModule: new Error('worklet load failed') });
+  castErr.setNextStream(createCastDisplayStream({ withAudio: true }));
+  await envErr.ctx.toggleCast();
+  await flushMicrotasks();
+  assert.equal(envErr.ctx.S.casting, true, 'picture cast retained when audio worklet setup fails');
+  assert.ok(castErr.framePosts().length >= 1, 'picture frames still sent after audio setup failure');
+  assert.equal(castErr.contexts[0].state, 'closed', 'failed AudioContext closed cleanly');
+  envErr.ctx.stopCast();
 });
